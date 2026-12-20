@@ -1,22 +1,35 @@
 import { CONFIG } from './config.js';
 import { initAuth, signIn, getToken, signOut } from './auth.js';
 import { DriveBackend, DemoBackend, AuthError } from './drive.js';
-import { Store, Status } from './store.js';
+import { Store, Status, slugify } from './store.js';
 import { ChapterEditor } from './editor.js';
+import { renderMd } from './render.js';
 
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
 const demo = new URLSearchParams(location.search).has('demo');
 const mq = matchMedia('(max-width: 900px)');
 const isMobile = () => mq.matches;
 
+const TIPOS = {
+  frase: 'Frase', cajon: 'Cajón de sastre', personaje: 'Personaje', correccion: 'Corrección',
+  estructura: 'Estructura', documentacion: 'Documentación', idea: 'Idea',
+};
+const TAREAS = { 'revision-basica': 'Revisión básica', peticion: 'Petición' };
+
 let store;
 let editor;
-let current = null;
+let section = 'novela';
+let current = null; // capítulo abierto
+let currentChar = null; // personaje abierto
+let inboxFilter = 'todas';
+let inboxCache = null;
 let dirty = false;
 let saveTimer = null;
 let notesTimer = null;
+let charTimer = null;
 
-// ---------- Utilidades de interfaz ----------
+// ---------- Utilidades ----------
 function toast(msg, ms = 3200) {
   const t = $('#toast');
   t.textContent = msg;
@@ -30,13 +43,15 @@ function el(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) {
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (k === 'class') e.className = v;
+    else if (k === 'html') e.innerHTML = v;
     else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
   }
-  for (const c of children.flat()) if (c != null) e.append(c);
+  for (const c of children.flat()) if (c != null && c !== false) e.append(c);
   return e;
 }
 
 function hhmm(d) { return d ? d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : ''; }
+function chTitle(id) { return store.index.capitulos[id]?.titulo || id; }
 
 // ---------- Arranque ----------
 async function boot() {
@@ -45,7 +60,7 @@ async function boot() {
   if (demo) return start(new DemoBackend());
   try {
     await initAuth();
-  } catch (e) {
+  } catch {
     showLogin('No se pudo cargar el inicio de sesión de Google. Revisa la conexión.');
     return;
   }
@@ -92,7 +107,29 @@ async function start(backend) {
   if (store.pending.size) store.flush();
   window.addEventListener('online', () => store.flush());
   applyTypography();
+  refreshClaude();
+  setInterval(refreshClaude, 10 * 60 * 1000);
 }
+
+// Relee lo que ha dejado Claude (pasadas y propuestas) y actualiza avisos.
+async function refreshClaude() {
+  if (!store) return;
+  try {
+    await store.loadClaude();
+    await store.loadProposals();
+  } catch (e) { console.warn(e); return; }
+  const n = store.proposals.reduce((a, p) => a + p.pendientes, 0);
+  $('#btn-props').hidden = n === 0;
+  $('#props-count').textContent = n ? `· ${n}` : '';
+  renderTree();
+  if (!$('#panel').hidden) renderPanel();
+  if (section === 'personajes') renderCharList();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { saveNow(); store?.flush(); }
+  else refreshClaude();
+});
 
 // ---------- Estado de Drive ----------
 function renderStatus() {
@@ -108,18 +145,49 @@ function renderStatus() {
     case Status.AUTH: label.textContent = 'Reconectar Google'; break;
     default: label.textContent = 'Error al guardar · reintentar';
   }
-  if (!$('#panel').hidden && $('#panel').dataset.tab === 'estado') renderState();
 }
 
 $('#status').addEventListener('click', async () => {
   if (demo) return;
   if (store.status === Status.AUTH) {
-    try { await signIn(); store.setStatus(Status.PENDING); await store.flush(); toast('Reconectado. Todo subido.'); }
+    try { await signIn(); store.setStatus(Status.PENDING); await store.flush(); toast('Reconectado. Todo subido.'); refreshClaude(); }
     catch (e) { toast('No se pudo reconectar: ' + e.message); }
   } else {
     await store.flush();
   }
 });
+
+// ---------- Secciones ----------
+for (const b of $$('#nav button')) b.addEventListener('click', () => setSection(b.dataset.sec));
+
+function setSection(sec) {
+  if (section === 'novela' && sec !== 'novela') saveNow();
+  section = sec;
+  for (const b of $$('#nav button')) b.classList.toggle('on', b.dataset.sec === sec);
+  $('#side-novela').hidden = sec !== 'novela';
+  $('#side-personajes').hidden = sec !== 'personajes';
+  $('#side-bandeja').hidden = sec !== 'bandeja';
+  $('#pane-novela').hidden = sec !== 'novela';
+  $('#pane-personaje').hidden = sec !== 'personajes' || !currentChar;
+  $('#pane-bandeja').hidden = sec !== 'bandeja';
+  document.body.dataset.section = sec;
+  document.body.dataset.view = 'tree';
+  $('#ch-words').textContent = '';
+  if (sec === 'novela') {
+    if (current) { $('#ch-title').textContent = chTitle(current); updateWords(); if (!isMobile()) document.body.dataset.view = 'reader'; }
+    else showEmpty();
+  } else if (sec === 'personajes') {
+    $('#ch-title').textContent = currentChar ? currentChar.nombre : 'Personajes';
+    renderCharList();
+    if (currentChar && !isMobile()) document.body.dataset.view = 'reader';
+  } else {
+    $('#ch-title').textContent = 'Bandeja';
+    inboxCache = null;
+    renderInbox();
+    if (!isMobile()) document.body.dataset.view = 'reader';
+  }
+  setChapterButtons(sec === 'novela' && !!current);
+}
 
 // ---------- Árbol de partes y capítulos ----------
 function renderTree() {
@@ -138,24 +206,28 @@ function renderTree() {
     const list = el('ol', { class: 'chapters' });
     p.capitulos.forEach((id) => {
       const c = ix.capitulos[id];
-      const li = el('li', { class: 'chapter' + (id === current ? ' active' : ''), 'data-id': id },
+      const pend = (store.proposals || []).filter((x) => x.capitulo === id).reduce((a, x) => a + x.pendientes, 0);
+      list.append(el('li', { class: 'chapter' + (id === current ? ' active' : ''), 'data-id': id },
         el('button', { class: 'ch-open', onclick: () => openChapter(id) },
           el('span', { class: 'ch-name' }, c.titulo || 'Sin título'),
-          el('span', { class: 'ch-meta' }, `${(c.palabras || 0).toLocaleString('es-ES')} pal.` + (c.version ? ` · v${c.version}` : '')),
+          el('span', { class: 'ch-meta' }, metaLine(c) + (pend ? ` · ${pend} propuesta(s)` : '')),
         ),
         el('span', { class: 'row-tools' },
           el('button', { class: 'mini', title: 'Subir capítulo', onclick: () => { store.moveChapter(id, -1); renderTree(); } }, '↑'),
           el('button', { class: 'mini', title: 'Bajar capítulo', onclick: () => { store.moveChapter(id, 1); renderTree(); } }, '↓'),
           el('button', { class: 'mini', title: 'Renombrar capítulo', onclick: () => renameChapter(id) }, '✎'),
         ),
-      );
-      list.append(li);
+      ));
     });
     const add = el('button', { class: 'ghost add-ch', onclick: () => addChapter(p.id) }, '+ Capítulo');
     tree.append(el('section', { class: 'part' }, head, list, add));
   });
   const total = Object.values(ix.capitulos).reduce((a, c) => a + (c.palabras || 0), 0);
   $('#total-words').textContent = `${total.toLocaleString('es-ES')} palabras en total`;
+}
+
+function metaLine(c) {
+  return `${(c.palabras || 0).toLocaleString('es-ES')} pal.` + (c.version ? ` · v${c.version}` : '');
 }
 
 function renamePart(id) {
@@ -169,7 +241,7 @@ function renameChapter(id) {
   const t = prompt('Título del capítulo', c.titulo);
   if (t && t.trim()) {
     store.renameChapter(id, t.trim());
-    if (id === current) { $('#ch-title').textContent = t.trim(); saveNow(); }
+    if (id === current) { $('#ch-title').textContent = t.trim(); dirty = true; saveNow(); }
     renderTree();
   }
 }
@@ -199,12 +271,14 @@ function showEmpty() {
 }
 
 function setChapterButtons(on) {
-  for (const b of document.querySelectorAll('.needs-chapter')) b.disabled = !on;
+  for (const b of $$('.needs-chapter')) b.disabled = !on;
 }
 
-async function openChapter(id) {
+async function openChapter(id, { keepScroll = false } = {}) {
+  if (section !== 'novela') setSection('novela');
   if (current && dirty) saveNow();
-  if (current) localStorage.setItem('nadir.scroll.' + current, String($('#main').scrollTop));
+  const prevScroll = $('#main').scrollTop;
+  if (current && current !== id) localStorage.setItem('nadir.scroll.' + current, String(prevScroll));
   current = id;
   localStorage.setItem('nadir.last', id);
   const c = store.index.capitulos[id];
@@ -213,7 +287,6 @@ async function openChapter(id) {
   $('#ch-title').textContent = c.titulo;
   document.body.dataset.view = 'reader';
   setChapterButtons(true);
-  editor.load('');
   editor.setEditable(false);
   renderTree();
   try {
@@ -227,8 +300,8 @@ async function openChapter(id) {
   editor.setEditable(!isMobile());
   dirty = false;
   updateWords();
-  $('#main').scrollTop = Number(localStorage.getItem('nadir.scroll.' + id) || 0);
-  if (!isMobile()) {
+  $('#main').scrollTop = keepScroll ? prevScroll : Number(localStorage.getItem('nadir.scroll.' + id) || 0);
+  if (!isMobile() && !keepScroll) {
     const ed = $('#editor');
     ed.focus({ preventScroll: true });
     const sel = window.getSelection();
@@ -256,12 +329,10 @@ function saveNow() {
   store.saveChapter(current, editor.markdown(), editor.words());
   dirty = false;
   const meta = document.querySelector(`.chapter[data-id="${current}"] .ch-meta`);
-  const c = store.index.capitulos[current];
-  if (meta) meta.textContent = `${(c.palabras || 0).toLocaleString('es-ES')} pal.` + (c.version ? ` · v${c.version}` : '');
+  if (meta) meta.textContent = metaLine(store.index.capitulos[current]);
 }
 
 window.addEventListener('pagehide', () => { saveNow(); store?.flush(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) { saveNow(); store?.flush(); } });
 
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -271,7 +342,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-for (const b of document.querySelectorAll('#toolbar button')) {
+for (const b of $$('#toolbar button')) {
   b.addEventListener('mousedown', (e) => e.preventDefault());
   b.addEventListener('click', () => editor.cmd(b.dataset.cmd));
 }
@@ -297,10 +368,11 @@ $('#btn-version').addEventListener('click', async () => {
 // ---------- Apuntar ----------
 let notePassage = '';
 function openNote() {
-  notePassage = editor ? editor.selectedText() || window.getSelection().toString() : '';
-  const c = current ? store.index.capitulos[current] : null;
+  notePassage = (section === 'novela' && editor) ? (editor.selectedText() || window.getSelection().toString()) : '';
+  const c = section === 'novela' && current ? store.index.capitulos[current] : null;
   const ctx = [];
   if (c) ctx.push(`Capítulo: ${c.titulo}`);
+  if (section === 'personajes' && currentChar) ctx.push(`Personaje: ${currentChar.nombre}`);
   if (notePassage) ctx.push(`Pasaje: «${notePassage.slice(0, 120)}${notePassage.length > 120 ? '…' : ''}»`);
   $('#note-ctx').textContent = ctx.join(' · ') || 'Nota suelta';
   $('#note-text').value = '';
@@ -316,30 +388,36 @@ $('#note-save').addEventListener('click', async (e) => {
   const text = $('#note-text').value;
   if (!text.trim()) { $('#dlg-note').close(); return; }
   $('#dlg-note').close();
-  await store.addNote(text, { origen: isMobile() ? 'móvil' : 'escritorio', capitulo: current, pasaje: notePassage });
+  const extra = { origen: isMobile() ? 'móvil' : 'escritorio', pasaje: notePassage };
+  if (section === 'novela' && current) extra.capitulo = current;
+  const body = section === 'personajes' && currentChar ? `[Personaje: ${currentChar.nombre}] ${text}` : text;
+  await store.addNote(body, extra);
+  inboxCache = null;
   toast('Apuntado en la bandeja.');
+  if (section === 'bandeja') renderInbox();
 });
 
-// ---------- Panel lateral: notas del capítulo y estado ----------
-$('#btn-panel').addEventListener('click', () => {
-  const p = $('#panel');
-  p.hidden = !p.hidden;
-  if (!p.hidden) renderPanel();
-});
-$('#panel-close').addEventListener('click', () => { $('#panel').hidden = true; });
-for (const t of document.querySelectorAll('#panel .tab')) {
-  t.addEventListener('click', () => { $('#panel').dataset.tab = t.dataset.tab; renderPanel(); });
+// ---------- Panel lateral ----------
+function openPanel(tab) {
+  $('#panel').hidden = false;
+  if (tab) $('#panel').dataset.tab = tab;
+  renderPanel();
 }
+$('#btn-panel').addEventListener('click', () => {
+  if ($('#panel').hidden) openPanel(); else $('#panel').hidden = true;
+});
+$('#btn-props').addEventListener('click', () => openPanel('propuestas'));
+$('#panel-close').addEventListener('click', () => { $('#panel').hidden = true; });
+for (const t of $$('#panel .tab')) t.addEventListener('click', () => openPanel(t.dataset.tab));
 
 function renderPanel() {
   const tab = $('#panel').dataset.tab || 'notas';
-  $('#panel').dataset.tab = tab;
-  for (const t of document.querySelectorAll('#panel .tab')) t.classList.toggle('on', t.dataset.tab === tab);
-  $('#tab-notas').hidden = tab !== 'notas';
-  $('#tab-estado').hidden = tab !== 'estado';
-  if (tab === 'notas') renderNotes(); else renderState();
+  for (const t of $$('#panel .tab')) t.classList.toggle('on', t.dataset.tab === tab);
+  for (const name of ['notas', 'propuestas', 'revision', 'estado']) $(`#tab-${name}`).hidden = tab !== name;
+  ({ notas: renderNotes, propuestas: renderProposals, revision: renderReview, estado: renderState })[tab]();
 }
 
+// Notas del capítulo
 async function renderNotes() {
   const ta = $('#ch-notes');
   if (!current) { ta.value = ''; ta.disabled = true; ta.placeholder = 'Abre un capítulo para ver sus notas.'; return; }
@@ -356,10 +434,81 @@ $('#ch-notes').addEventListener('input', () => {
   notesTimer = setTimeout(() => store.saveChapterNotes(id, $('#ch-notes').value), 1500);
 });
 
+// Propuestas de corrección
+function diffView(c) {
+  const ctx = c.contexto && c.contexto.includes(c.antes) ? c.contexto : c.antes;
+  const i = ctx.indexOf(c.antes);
+  return el('p', { class: 'diff' },
+    ctx.slice(0, i), el('del', {}, c.antes), c.despues ? el('ins', {}, c.despues) : null, ctx.slice(i + c.antes.length));
+}
+
+function renderProposals() {
+  const box = $('#tab-propuestas');
+  box.innerHTML = '';
+  const props = (store.proposals || []).filter((p) => p.pendientes > 0)
+    .sort((a, b) => (b.capitulo === current) - (a.capitulo === current));
+  if (!props.length) {
+    box.append(el('p', { class: 'small' }, 'No hay propuestas pendientes. Llegan tras la pasada nocturna de Claude, después de subir versión o de apuntar una corrección.'));
+    return;
+  }
+  for (const p of props) {
+    const head = el('div', { class: 'prop-head' },
+      el('strong', {}, chTitle(p.capitulo)),
+      el('span', { class: 'small' }, ` · ${p.origen === 'nota' ? 'de tus notas' : 'revisión v' + p.version} · ${p.fecha || ''}`),
+      p.capitulo !== current ? el('button', { class: 'mini link', onclick: () => openChapter(p.capitulo) }, 'Abrir') : null,
+    );
+    const list = el('div', {});
+    for (const c of p.cambios.filter((x) => x.estado === 'pendiente')) {
+      list.append(el('div', { class: 'change' },
+        el('div', { class: 'small' }, c.motivo || ''),
+        diffView(c),
+        el('div', { class: 'row' },
+          el('button', { class: 'primary small-btn', onclick: () => resolve(p, c, 'aceptado') }, 'Aceptar'),
+          el('button', { class: 'small-btn', onclick: () => resolve(p, c, 'rechazado') }, 'Rechazar'),
+        ),
+      ));
+    }
+    box.append(el('section', { class: 'prop' }, head, list));
+  }
+}
+
+async function resolve(p, c, decision) {
+  if (p.capitulo === current) saveNow();
+  const estado = await store.resolveChange(p, c, decision);
+  if (estado === 'no-encontrado') toast('Ese texto ya no está en el capítulo; la propuesta se descarta.');
+  else if (estado === 'aceptado') toast('Cambio aplicado.');
+  if (estado === 'aceptado' && p.capitulo === current) await openChapter(current, { keepScroll: true });
+  const n = store.proposals.reduce((a, x) => a + x.pendientes, 0);
+  $('#btn-props').hidden = n === 0;
+  $('#props-count').textContent = n ? `· ${n}` : '';
+  renderTree();
+  renderProposals();
+}
+
+// Revisión del capítulo
+async function renderReview() {
+  const box = $('#tab-revision');
+  box.innerHTML = '';
+  if (!current) { box.append(el('p', { class: 'small' }, 'Abre un capítulo para ver sus revisiones.')); return; }
+  const names = await store.loadReviews(current);
+  if (!names.length) {
+    box.append(el('p', { class: 'small' }, 'Este capítulo aún no tiene revisiones. Al subir versión, Claude la revisa esa noche.'));
+    return;
+  }
+  const sel = el('select', {}, names.map((n) => el('option', { value: n }, n.replace(/\.md$/, '').replace(`${current}_`, '').replace(/_/g, ' · '))));
+  const out = el('div', { class: 'report' });
+  const show = async () => { out.innerHTML = renderMd((await store.readImmutable(`claude/revisiones/${sel.value}`)) || ''); };
+  sel.addEventListener('change', show);
+  box.append(sel, out);
+  show();
+}
+
+// Estado
 async function renderState() {
   const box = $('#tab-estado');
   const folder = store.backend.folderUrl();
-  const labels = { ok: 'Conectado, todo subido', saving: 'Guardando', pending: 'Cambios sin subir', offline: 'Sin conexión', auth: 'Sesión caducada', error: 'Error al guardar', demo: 'Modo demo' };
+  const labels = { ok: 'Conectado, todo subido', saving: 'Guardando', pending: 'Cambios sin subir', offline: 'Sin conexión', auth: 'Sesión caducada', error: 'Error al guardar' };
+  const ask = el('textarea', { id: 'ask-text', lang: 'es', placeholder: 'Pedir algo a Claude para esta noche (p. ej. «documéntate sobre las estaciones de amarre de cable submarino en la costa de Cádiz»)' });
   box.innerHTML = '';
   box.append(...[
     el('h3', {}, 'Drive'),
@@ -368,10 +517,17 @@ async function renderState() {
     folder ? el('p', {}, el('a', { href: folder, target: '_blank', rel: 'noopener' }, 'Abrir la carpeta en Drive')) : null,
     el('h3', {}, 'Tareas para Claude esta noche'),
     el('div', { id: 'queue' }, el('p', { class: 'small' }, 'Cargando…')),
+    ask,
+    el('div', { class: 'row end' }, el('button', { onclick: async () => {
+      const t = ask.value.trim();
+      if (!t) return;
+      await store.addTask('peticion', { detalle: t });
+      ask.value = '';
+      toast('Petición en cola para esta noche.');
+      renderState();
+    } }, 'Añadir a la cola')),
     el('h3', {}, 'Última pasada de Claude'),
     el('div', { id: 'lastrun' }, el('p', { class: 'small' }, 'Cargando…')),
-    el('h3', {}, 'Bandeja de notas'),
-    el('p', { id: 'inbox', class: 'small' }, 'Cargando…'),
     el('h3', {}, 'Aplicación'),
     el('p', { class: 'small' }, `Versión ${CONFIG.appVersion}`),
     el('div', { class: 'row' },
@@ -380,26 +536,137 @@ async function renderState() {
     ),
   ].filter(Boolean));
   try {
-    const q = await store.readQueue();
-    const items = q.split('\n').filter((l) => /^- \[( |x)\]/i.test(l));
-    const open = items.filter((l) => l.startsWith('- [ ]')).map((l) => l.slice(6));
-    const done = items.filter((l) => /^- \[x\]/i.test(l)).slice(-3).map((l) => l.slice(6));
-    const qd = $('#queue');
-    qd.innerHTML = '';
-    if (!open.length) qd.append(el('p', { class: 'small' }, 'Nada pendiente.'));
-    else qd.append(el('ul', { class: 'tasks' }, open.map((t) => el('li', {}, t))));
-    if (done.length) qd.append(el('p', { class: 'small' }, 'Últimas hechas:'), el('ul', { class: 'tasks done' }, done.map((t) => el('li', {}, t))));
+    const pend = await store.pendingTasks();
+    const q = $('#queue');
+    q.innerHTML = '';
+    if (!pend.length) q.append(el('p', { class: 'small' }, 'Nada pendiente.'));
+    else q.append(el('ul', { class: 'tasks' }, pend.map((t) => el('li', {},
+      el('strong', {}, TAREAS[t.tipo] || t.tipo), ' · ',
+      t.capitulo ? `«${chTitle(t.capitulo)}» v${t.version}` : (t.detalle || ''),
+      el('span', { class: 'small' }, ` · ${t.fecha}`)))));
   } catch { $('#queue').textContent = 'No se pudo leer la cola.'; }
-  try {
-    const last = await store.read('claude/ultima-pasada.md');
-    $('#lastrun').innerHTML = '';
-    $('#lastrun').append(el('p', { class: 'small' }, last ? last.slice(0, 600) : 'Todavía no ha pasado. La tarea nocturna llega en la fase 1.'));
-  } catch { $('#lastrun').textContent = '—'; }
-  try {
-    const files = await store.backend.list('notas/bandeja');
-    $('#inbox').textContent = files.length ? `${files.length} nota(s) sin clasificar.` : 'Vacía.';
-  } catch { $('#inbox').textContent = '—'; }
+  const last = store.claude?.ultima;
+  const lr = $('#lastrun');
+  lr.innerHTML = '';
+  if (!last) lr.append(el('p', { class: 'small' }, 'Todavía no ha pasado ninguna noche.'));
+  else {
+    lr.append(el('p', { class: 'small' }, last.fecha), el('div', { class: 'report', html: renderMd(last.resumen || '') }));
+    const errs = (last.tareas || []).filter((t) => t.estado !== 'hecha');
+    if (errs.length) lr.append(el('ul', { class: 'tasks' }, errs.map((t) => el('li', {}, `${t.estado}: ${t.nota || t.id}`))));
+  }
 }
+
+// ---------- Personajes ----------
+async function renderCharList() {
+  const ul = $('#char-list');
+  const chars = await store.listCharacters();
+  ul.innerHTML = '';
+  if (!chars.length) ul.append(el('li', { class: 'small pad' }, 'Aún no hay personajes.'));
+  for (const c of chars) {
+    const warn = store.claude?.personajes.get(c.slug)?.avisos?.length;
+    ul.append(el('li', {}, el('button', { class: 'list-btn' + (currentChar?.slug === c.slug ? ' active' : ''), onclick: () => openCharacter(c) },
+      el('span', {}, c.nombre), warn ? el('span', { class: 'badge', title: 'Avisos de coherencia' }, `${warn} aviso(s)`) : null)));
+  }
+}
+
+$('#btn-add-char').addEventListener('click', async () => {
+  const nombre = prompt('Nombre del personaje');
+  if (!nombre || !nombre.trim()) return;
+  let slug = slugify(nombre.trim());
+  const existing = new Set((await store.listCharacters()).map((c) => c.slug));
+  let i = 2;
+  const base = slug;
+  while (existing.has(slug)) slug = `${base}-${i++}`;
+  store.saveCharacter(slug, nombre.trim(), '');
+  await store.flush();
+  const c = { slug, nombre: nombre.trim(), propio: true };
+  openCharacter(c);
+});
+
+async function openCharacter(c) {
+  currentChar = c;
+  $('#pane-personaje').hidden = false;
+  document.body.dataset.view = 'reader';
+  $('#ch-title').textContent = c.nombre;
+  $('#char-name').textContent = c.nombre;
+  $('#char-text').value = '';
+  renderCharList();
+  const text = await store.loadCharacter(c.slug);
+  if (currentChar !== c) return;
+  $('#char-text').value = text;
+  const p = store.claude?.personajes.get(c.slug);
+  $('#char-portrait').innerHTML = p ? renderMd(p.retrato || '') + `<p class="small">Actualizado: ${p.fecha}</p>` : '<p class="small">Claude escribirá aquí un retrato a partir de lo que digas y de lo que aparezca en los capítulos.</p>';
+  $('#char-warn').innerHTML = '';
+  if (p?.avisos?.length) $('#char-warn').append(el('div', { class: 'warn' }, el('strong', {}, 'Avisos de coherencia'), el('ul', {}, p.avisos.map((a) => el('li', {}, a)))));
+  const notes = (inboxCache || await store.loadInbox()).filter((n) =>
+    n.clase?.personaje === c.slug || n.texto.includes(`[Personaje: ${c.nombre}]`));
+  $('#char-notes').innerHTML = '';
+  $('#char-notes').append(notes.length ? el('ul', { class: 'tasks' }, notes.map((n) => el('li', {}, n.texto.replace(`[Personaje: ${c.nombre}] `, ''), el('span', { class: 'small' }, ` · ${n.meta.fecha || ''}`)))) : el('p', { class: 'small' }, 'Ninguna todavía.'));
+}
+
+$('#char-text').addEventListener('input', () => {
+  const c = currentChar;
+  if (!c) return;
+  clearTimeout(charTimer);
+  charTimer = setTimeout(() => store.saveCharacter(c.slug, c.nombre, $('#char-text').value), 1500);
+});
+
+// ---------- Bandeja ----------
+const FILTROS = [['todas', 'Todas'], ['sin', 'Sin clasificar'], ...Object.entries(TIPOS)];
+
+function renderFilters(items) {
+  const counts = { todas: items.length, sin: items.filter((n) => !n.clase).length };
+  for (const n of items) if (n.clase) counts[n.clase.tipo] = (counts[n.clase.tipo] || 0) + 1;
+  const ul = $('#inbox-filters');
+  ul.innerHTML = '';
+  for (const [k, label] of FILTROS) {
+    if (k !== 'todas' && k !== 'sin' && !counts[k]) continue;
+    ul.append(el('li', {}, el('button', { class: 'list-btn' + (inboxFilter === k ? ' active' : ''), onclick: () => {
+      inboxFilter = k; document.body.dataset.view = 'reader'; renderInbox();
+    } }, el('span', {}, label), el('span', { class: 'small' }, String(counts[k] || 0)))));
+  }
+  $('#inbox-count').textContent = counts.sin ? `· ${counts.sin}` : '';
+}
+
+async function renderInbox() {
+  const list = $('#inbox-list');
+  if (!inboxCache) {
+    list.innerHTML = '<p class="small">Cargando…</p>';
+    inboxCache = await store.loadInbox();
+  }
+  const items = inboxCache;
+  renderFilters(items);
+  const q = $('#inbox-search').value.trim().toLowerCase();
+  const shown = items.filter((n) => {
+    if (inboxFilter === 'sin' && n.clase) return false;
+    if (inboxFilter !== 'todas' && inboxFilter !== 'sin' && n.clase?.tipo !== inboxFilter) return false;
+    if (!q) return true;
+    const hay = [n.texto, n.clase?.titulo, ...(n.clase?.etiquetas || []), ...(n.clase?.enganches || [])].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  $('#inbox-title').textContent = FILTROS.find(([k]) => k === inboxFilter)[1] + ` (${shown.length})`;
+  list.innerHTML = '';
+  if (!shown.length) { list.append(el('p', { class: 'small' }, 'Nada por aquí.')); return; }
+  for (const n of shown) {
+    const pas = n.texto.match(/\n?> Pasaje seleccionado: (.*)$/);
+    const texto = pas ? n.texto.slice(0, pas.index).trim() : n.texto;
+    list.append(el('article', { class: 'note-card' },
+      el('div', { class: 'note-meta small' },
+        `${n.meta.fecha || n.archivo} · ${n.meta.origen || ''}`,
+        n.meta.capitulo && store.index.capitulos[n.meta.capitulo] ? ` · «${chTitle(n.meta.capitulo)}»` : ''),
+      n.clase?.titulo ? el('h4', {}, n.clase.titulo) : null,
+      el('p', { class: 'note-text' }, texto),
+      pas ? el('blockquote', {}, pas[1]) : null,
+      el('div', { class: 'chips' },
+        n.clase ? el('span', { class: 'chip type' }, TIPOS[n.clase.tipo] || n.clase.tipo) : el('span', { class: 'chip pend' }, 'Sin clasificar'),
+        (n.clase?.etiquetas || []).map((t) => el('span', { class: 'chip' }, t)),
+        (n.clase?.enganches || []).map((t) => el('span', { class: 'chip hook' }, '↳ ' + t)),
+      ),
+    ));
+  }
+}
+
+$('#inbox-search').addEventListener('input', () => { if (section === 'bandeja') renderInbox(); });
 
 // ---------- Tipografía ----------
 const FONTS = {

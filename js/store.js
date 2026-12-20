@@ -22,6 +22,30 @@ function fileStamp(d = new Date()) {
   return `${stamp(d)}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
+export function slugify(s) {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'personaje';
+}
+
+function countOf(hay, needle) {
+  let n = 0; let i = 0;
+  while (needle && (i = hay.indexOf(needle, i)) !== -1) { n++; i += needle.length; }
+  return n;
+}
+
+// Aplica un cambio propuesto. Devuelve el texto nuevo o null si ya no se encuentra.
+export function applyChange(md, change) {
+  const { antes, despues, contexto } = change;
+  if (!antes) return null;
+  const n = countOf(md, antes);
+  if (n === 0) return null;
+  if (n > 1 && contexto && contexto.includes(antes) && countOf(md, contexto) === 1) {
+    const at = md.indexOf(contexto);
+    return md.slice(0, at) + contexto.replace(antes, despues) + md.slice(at + contexto.length);
+  }
+  const at = md.indexOf(antes);
+  return md.slice(0, at) + despues + md.slice(at + antes.length);
+}
+
 export function emptyIndex() {
   return {
     formato: 1,
@@ -210,11 +234,11 @@ export class Store {
     return stripFrontMatter(text || '');
   }
 
-  saveChapter(id, body, words) {
+  saveChapter(id, body, words, { touchLast = true } = {}) {
     const c = this.index.capitulos[id];
     c.actualizado = stampTime();
-    c.palabras = words;
-    this.index.ultimoCapitulo = id;
+    if (words != null) c.palabras = words;
+    if (touchLast) this.index.ultimoCapitulo = id;
     this.write(`capitulos/${id}.md`, this.chapterFile(id, body));
     this.saveIndex();
   }
@@ -227,23 +251,152 @@ export class Store {
     const n = c.version;
     this.write(`versiones/${id}/v${n}_${fileStamp()}.md`, this.chapterFile(id, body));
     this.write(`capitulos/${id}.md`, this.chapterFile(id, body));
-    await this.addTask(`revisión básica · ${id} «${c.titulo}» · v${n}`);
+    await this.addTask('revision-basica', { capitulo: id, version: n, titulo: c.titulo, detalle: '' });
     await this.saveIndex({ now: true });
     return n;
   }
 
-  // ---------- Cola de Claude ----------
-  async readQueue() {
-    const text = (await this.read('claude/cola.md')) || '';
-    return text;
+  // ---------- Lecturas auxiliares ----------
+  async readJSON(path, fallback = null) {
+    const t = await this.read(path);
+    if (!t) return fallback;
+    try { return JSON.parse(t); } catch { return fallback; }
   }
 
-  async addTask(desc) {
-    let text = (await this.read('claude/cola.md')) ||
-      '# Cola de tareas para Claude\n\nClaude procesa cada noche las tareas sin marcar y las marca con [x] al terminar.\n\n';
-    if (!text.endsWith('\n')) text += '\n';
-    text += `- [ ] ${stampTime()} · ${desc}\n`;
-    this.write('claude/cola.md', text);
+  // Archivos que nunca cambian (los de Claude y las notas): se guardan en local para no releerlos.
+  async readImmutable(path) {
+    const key = this.k('nadir.imm.') + path;
+    const hit = localStorage.getItem(key);
+    if (hit != null) return hit;
+    const t = await this.read(path);
+    if (t != null) { try { localStorage.setItem(key, t); } catch { /* sin espacio */ } }
+    return t;
+  }
+
+  async listNames(dir) {
+    try { return (await this.backend.list(dir)).map((f) => f.name).filter((n) => !n.startsWith('.')); }
+    catch { return []; }
+  }
+
+  // ---------- Cola de Claude ----------
+  async loadQueue() {
+    return (await this.readJSON('claude/cola.json')) || { formato: 1, tareas: [] };
+  }
+
+  async addTask(tipo, data = {}) {
+    const q = await this.loadQueue();
+    const d = new Date();
+    const id = `t-${stamp(d).replace(/-/g, '')}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${Math.random().toString(36).slice(2, 4)}`;
+    q.tareas.push({ id, fecha: stampTime(d), tipo, ...data });
+    await this.write('claude/cola.json', JSON.stringify(q, null, 2), { now: true });
+    return id;
+  }
+
+  // Junta todas las pasadas de Claude en un estado único.
+  async loadClaude() {
+    const names = (await this.listNames('claude/pasadas')).filter((n) => n.endsWith('.json')).sort();
+    const st = { pasadas: [], hechas: new Map(), bandeja: new Map(), personajes: new Map(), ultima: null };
+    for (const n of names) {
+      let p;
+      try { p = JSON.parse(await this.readImmutable(`claude/pasadas/${n}`)); } catch { continue; }
+      if (!p) continue;
+      st.pasadas.push(p);
+      for (const t of p.tareas || []) st.hechas.set(t.id, t);
+      for (const b of p.bandeja || []) st.bandeja.set(b.archivo, b);
+      for (const c of p.personajes || []) st.personajes.set(c.slug, { ...c, fecha: p.fecha });
+      st.ultima = p;
+    }
+    this.claude = st;
+    return st;
+  }
+
+  async pendingTasks() {
+    const [q, st] = [await this.loadQueue(), this.claude || await this.loadClaude()];
+    return q.tareas.filter((t) => st.hechas.get(t.id)?.estado !== 'hecha');
+  }
+
+  // ---------- Propuestas de corrección ----------
+  async loadResolutions() {
+    return (await this.readJSON('claude/resoluciones.json')) || {};
+  }
+
+  async loadProposals() {
+    const names = (await this.listNames('claude/propuestas')).filter((n) => n.endsWith('.json')).sort();
+    const res = await this.loadResolutions();
+    const out = [];
+    for (const n of names) {
+      let p;
+      try { p = JSON.parse(await this.readImmutable(`claude/propuestas/${n}`)); } catch { continue; }
+      if (!p || !p.cambios) continue;
+      const r = res[p.id] || {};
+      p.cambios = p.cambios.map((c) => ({ ...c, estado: r[c.id] || 'pendiente' }));
+      p.pendientes = p.cambios.filter((c) => c.estado === 'pendiente').length;
+      out.push(p);
+    }
+    this.proposals = out;
+    return out;
+  }
+
+  async resolveChange(prop, change, decision) {
+    const res = await this.loadResolutions();
+    res[prop.id] = res[prop.id] || {};
+    let estado = decision;
+    if (decision === 'aceptado') {
+      const md = await this.loadChapter(prop.capitulo);
+      const next = applyChange(md, change);
+      if (next == null) estado = 'no-encontrado';
+      else this.saveChapter(prop.capitulo, next, null, { touchLast: false });
+    }
+    res[prop.id][change.id] = estado;
+    await this.write('claude/resoluciones.json', JSON.stringify(res, null, 2), { now: true });
+    change.estado = estado;
+    prop.pendientes = prop.cambios.filter((c) => c.estado === 'pendiente').length;
+    return estado;
+  }
+
+  async loadReviews(chId) {
+    const names = (await this.listNames('claude/revisiones')).filter((n) => n.startsWith(chId + '_')).sort().reverse();
+    return names;
+  }
+
+  // ---------- Personajes ----------
+  async listCharacters() {
+    const names = (await this.listNames('personajes')).filter((n) => n.endsWith('.md'));
+    const out = new Map();
+    for (const n of names) {
+      const slug = n.slice(0, -3);
+      const t = await this.read(`personajes/${n}`);
+      const m = (t || '').match(/^---\n[\s\S]*?nombre: (.*)\n/);
+      out.set(slug, { slug, nombre: m ? m[1].trim() : slug, propio: true });
+    }
+    const st = this.claude || await this.loadClaude();
+    for (const [slug, c] of st.personajes) {
+      if (!out.has(slug)) out.set(slug, { slug, nombre: c.nombre || slug, propio: false });
+    }
+    return [...out.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  }
+
+  async loadCharacter(slug) {
+    return stripFrontMatter((await this.read(`personajes/${slug}.md`)) || '');
+  }
+
+  saveCharacter(slug, nombre, text) {
+    this.write(`personajes/${slug}.md`, frontMatter({ nombre, actualizado: stampTime() }, text));
+  }
+
+  // ---------- Bandeja ----------
+  async loadInbox() {
+    const names = (await this.listNames('notas/bandeja')).filter((n) => n.endsWith('.md')).sort().reverse();
+    const st = this.claude || await this.loadClaude();
+    const out = [];
+    for (const n of names) {
+      const t = (await this.readImmutable(`notas/bandeja/${n}`)) || '';
+      const meta = {};
+      const m = t.match(/^---\n([\s\S]*?)\n---/);
+      if (m) for (const line of m[1].split('\n')) { const i = line.indexOf(':'); if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+      out.push({ archivo: n, meta, texto: stripFrontMatter(t).trim(), clase: st.bandeja.get(n) || null });
+    }
+    return out;
   }
 
   // ---------- Notas ----------

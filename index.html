@@ -31,6 +31,7 @@
       <div class="chapter-title"><span id="ch-title"></span><span id="ch-words"></span></div>
       <div class="actions">
         <button id="status" class="status" title="Estado de Drive"><span class="dot"></span><span class="label"></span></button>
+        <button id="btn-props" class="props" hidden title="Correcciones propuestas por Claude">Propuestas <span id="props-count"></span></button>
         <button id="btn-version" class="only-desktop needs-chapter" disabled>Subir versión</button>
         <button id="btn-note" class="only-desktop">Apuntar</button>
         <button id="btn-type" class="icon only-desktop" title="Tipografía">Aa</button>
@@ -40,33 +41,74 @@
 
     <div id="layout">
       <nav id="sidebar">
-        <div id="tree"></div>
-        <button id="btn-add-part" class="ghost">+ Nueva parte</button>
-        <p id="total-words" class="small"></p>
+        <div id="nav" class="seg">
+          <button data-sec="novela" class="on">Novela</button>
+          <button data-sec="personajes">Personajes</button>
+          <button data-sec="bandeja">Bandeja <span id="inbox-count"></span></button>
+        </div>
+        <div id="side-novela">
+          <div id="tree"></div>
+          <button id="btn-add-part" class="ghost">+ Nueva parte</button>
+          <p id="total-words" class="small"></p>
+        </div>
+        <div id="side-personajes" hidden>
+          <ul id="char-list" class="plain-list"></ul>
+          <button id="btn-add-char" class="ghost">+ Personaje</button>
+        </div>
+        <div id="side-bandeja" hidden>
+          <input id="inbox-search" type="search" placeholder="Buscar en las notas" lang="es">
+          <ul id="inbox-filters" class="plain-list"></ul>
+        </div>
       </nav>
 
       <main id="main">
-        <div id="toolbar" class="only-desktop">
-          <button data-cmd="italic" title="Cursiva (Ctrl+I)"><em>cursiva</em></button>
-          <button data-cmd="bold" title="Negrita (Ctrl+B)"><strong>negrita</strong></button>
-          <button data-cmd="scene" title="Separador de escena">* * *</button>
+        <div id="pane-novela">
+          <div id="toolbar" class="only-desktop">
+            <button data-cmd="italic" title="Cursiva (Ctrl+I)"><em>cursiva</em></button>
+            <button data-cmd="bold" title="Negrita (Ctrl+B)"><strong>negrita</strong></button>
+            <button data-cmd="scene" title="Separador de escena">* * *</button>
+          </div>
+          <div id="empty">
+            <p>Elige un capítulo o crea uno nuevo.</p>
+          </div>
+          <article id="editor" class="prose" hidden></article>
         </div>
-        <div id="empty">
-          <p>Elige un capítulo o crea uno nuevo.</p>
+        <div id="pane-personaje" class="pane" hidden>
+          <h1 id="char-name"></h1>
+          <div class="char-grid">
+            <section>
+              <h3>Lo que digo yo</h3>
+              <textarea id="char-text" lang="es" spellcheck="true" placeholder="Cómo es, qué quiere, qué esconde, cómo habla… Escribe o dicta. Esto es tuyo: Claude lo lee, pero nunca lo toca."></textarea>
+            </section>
+            <section>
+              <h3>Retrato de Claude</h3>
+              <div id="char-portrait" class="report"></div>
+              <div id="char-warn"></div>
+              <h3>Notas de la bandeja</h3>
+              <div id="char-notes"></div>
+            </section>
+          </div>
         </div>
-        <article id="editor" class="prose" hidden></article>
+        <div id="pane-bandeja" class="pane" hidden>
+          <h1 id="inbox-title">Bandeja</h1>
+          <div id="inbox-list"></div>
+        </div>
       </main>
 
       <aside id="panel" hidden data-tab="notas">
         <div class="panel-head">
-          <button class="tab on" data-tab="notas">Notas del capítulo</button>
+          <button class="tab on" data-tab="notas">Notas</button>
+          <button class="tab" data-tab="propuestas">Propuestas</button>
+          <button class="tab" data-tab="revision">Revisión</button>
           <button class="tab" data-tab="estado">Estado</button>
           <button id="panel-close" class="icon" title="Cerrar">×</button>
         </div>
         <div id="tab-notas">
           <textarea id="ch-notes" lang="es" spellcheck="true"></textarea>
         </div>
-        <div id="tab-estado" hidden></div>
+        <div id="tab-propuestas" class="tab-body" hidden></div>
+        <div id="tab-revision" class="tab-body" hidden></div>
+        <div id="tab-estado" class="tab-body" hidden></div>
       </aside>
     </div>
 
