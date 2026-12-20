@@ -1,7 +1,7 @@
 // Service worker mínimo: permite instalar la app y abrirla sin conexión.
 // Red primero para los archivos de la app (así las actualizaciones llegan al momento);
 // lo de Google (Drive, login, fuentes) nunca pasa por aquí.
-const CACHE = 'nadir-app-v6';
+const CACHE = 'nadir-app-v7';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/auth.js', 'js/config.js', 'js/drive.js', 'js/editor.js', 'js/store.js', 'js/render.js', 'js/map.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

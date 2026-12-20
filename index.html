@@ -34,6 +34,7 @@
         <button id="btn-props" class="props" hidden title="Correcciones propuestas por Claude">Propuestas <span id="props-count"></span></button>
         <button id="btn-version" class="only-desktop needs-chapter" disabled>Subir versión</button>
         <button id="btn-note" class="only-desktop">Apuntar</button>
+        <button id="btn-stats" class="only-desktop" title="Cómo va la novela y exportar">Cómo va</button>
         <button id="btn-type" class="icon only-desktop" title="Tipografía">Aa</button>
         <button id="btn-lock" class="icon only-mobile" title="Activar escritura" aria-pressed="false">🔒</button>
         <button id="btn-panel" class="icon" title="Notas y estado">☰</button>
@@ -198,6 +199,14 @@
         <button id="note-save" class="primary">Guardar</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="dlg-stats">
+    <div class="stats-head">
+      <h2>Cómo va <em>Nadir</em></h2>
+      <button id="stats-close" class="icon" title="Cerrar">×</button>
+    </div>
+    <div id="stats-body"></div>
   </dialog>
 
   <div id="typo" class="popover" hidden>

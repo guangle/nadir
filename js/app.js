@@ -611,6 +611,8 @@ async function renderState() {
     } }, 'Añadir a la cola')),
     el('h3', {}, 'Última pasada de Claude'),
     el('div', { id: 'lastrun' }, el('p', { class: 'small' }, 'Cargando…')),
+    el('h3', {}, 'La novela'),
+    el('div', { class: 'row' }, el('button', { onclick: openStats }, 'Cómo va y exportar manuscrito')),
     el('h3', {}, 'Aplicación'),
     el('p', { class: 'small' }, `Versión ${CONFIG.appVersion}`),
     el('div', { class: 'row' },
@@ -1134,6 +1136,112 @@ async function renderInbox() {
 }
 
 $('#inbox-search').addEventListener('input', () => { if (section === 'bandeja') renderInbox(); });
+
+// ---------- Cómo va ----------
+$('#btn-stats').addEventListener('click', openStats);
+$('#stats-close').addEventListener('click', () => $('#dlg-stats').close());
+
+function daysBetween(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 864e5); }
+function isoDay(d) { return d.toISOString().slice(0, 10); }
+
+async function openStats() {
+  saveNow();
+  const box = $('#stats-body');
+  box.innerHTML = '<p class="small">Calculando…</p>';
+  $('#dlg-stats').showModal();
+  const ix = store.index;
+  const caps = store.order().map((id) => ix.capitulos[id]);
+  const total = store.totalWords();
+  const objetivo = ix.objetivo || 100000;
+  const inicio = (ix.iniciada || '').slice(0, 10);
+  const hoy = isoDay(new Date());
+  const dias = inicio ? daysBetween(inicio, hoy) + 1 : 0;
+  const cerrados = caps.filter((c) => c.estado === 'cerrado').length;
+  const enRev = caps.filter((c) => c.estado === 'revision').length;
+  const versiones = caps.reduce((a, c) => a + (c.version || 0), 0);
+
+  // Ritmo de los últimos 14 días a partir del registro diario de palabras.
+  const prog = ix.progreso || {};
+  const fechas = Object.keys(prog).sort();
+  const totalEn = (d) => { let v = 0; for (const f of fechas) { if (f <= d) v = prog[f]; else break; } return v; };
+  const ultimos = [];
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    const k = isoDay(d);
+    const prev = new Date(d); prev.setDate(prev.getDate() - 1);
+    ultimos.push({ k, delta: Math.max(0, totalEn(k) - totalEn(isoDay(prev))) });
+  }
+  const semana = ultimos.slice(-7).reduce((a, x) => a + x.delta, 0);
+
+  let personajes = 0; let notas = 0; let sinClas = 0; let docs = 0; let docsUso = 0;
+  try { personajes = (await store.listCharacters()).length; } catch { /* nada */ }
+  try { const inbox = await store.loadInbox(); notas = inbox.length; sinClas = inbox.filter((n) => !n.clase).length; } catch { /* nada */ }
+  try { const d = await store.listDocs(); docs = d.length; docsUso = d.filter((x) => x.estado === 'uso').length; } catch { /* nada */ }
+
+  const fmt = (n) => n.toLocaleString('es-ES');
+  const pct = Math.min(100, Math.round((total / objetivo) * 100));
+  const tile = (num, label, sub) => el('div', { class: 'tile' }, el('div', { class: 'tile-num' }, num), el('div', { class: 'tile-label' }, label), sub ? el('div', { class: 'small' }, sub) : null);
+
+  const max = Math.max(1, ...ultimos.map((x) => x.delta));
+  const bars = el('div', { class: 'bars', title: 'Palabras nuevas por día, últimos 14 días' },
+    ultimos.map((x) => el('div', { class: 'bar-col', title: `${x.k}: +${fmt(x.delta)}` },
+      el('div', { class: 'bar', style: `height:${Math.round((x.delta / max) * 100)}%` }),
+      el('div', { class: 'bar-day' }, x.k.slice(8)))));
+
+  const porLane = (kind) => {
+    const lanes = store.lanes(kind);
+    const rows = lanes.map((l) => {
+      const w = caps.filter((c) => (kind === 'tramas' ? (c.tramas || [])[0] === l.id : c.tiempo === l.id)).reduce((a, c) => a + (c.palabras || 0), 0);
+      return { l, w };
+    });
+    const sinAsignar = total - rows.reduce((a, r) => a + r.w, 0);
+    const m = Math.max(1, ...rows.map((r) => r.w), sinAsignar);
+    return el('div', { class: 'lane-bars' },
+      rows.map(({ l, w }) => el('div', { class: 'lane-bar' },
+        el('span', { class: 'lb-name' }, el('span', { class: 'dot', style: `background:${l.color}` }), l.nombre),
+        el('span', { class: 'lb-track' }, el('span', { class: 'lb-fill', style: `width:${(w / m) * 100}%;background:${l.color}` })),
+        el('span', { class: 'lb-num' }, fmt(w)))),
+      sinAsignar > 0 ? el('div', { class: 'lane-bar' },
+        el('span', { class: 'lb-name small' }, 'Sin asignar'),
+        el('span', { class: 'lb-track' }, el('span', { class: 'lb-fill', style: `width:${(sinAsignar / m) * 100}%;background:#b9b1a4` })),
+        el('span', { class: 'lb-num' }, fmt(sinAsignar))) : null,
+      !lanes.length ? el('p', { class: 'small' }, `Sin ${kind} definidas todavía.`) : null);
+  };
+
+  const exportBtn = el('button', { class: 'primary', onclick: async () => {
+    const link = await busy('Montando el manuscrito y guardándolo en Google Drive…', () => store.exportManuscript());
+    if (link) { toast('Manuscrito exportado a Google Docs.'); window.open(link, '_blank', 'noopener'); }
+    else if (demo) toast('Modo demo: se ha descargado como archivo HTML.');
+  } }, 'Exportar manuscrito a Google Docs');
+
+  box.innerHTML = '';
+  box.append(
+    el('div', { class: 'progress' },
+      el('div', { class: 'progress-top' },
+        el('strong', {}, `${fmt(total)} palabras`),
+        el('button', { class: 'mini link', title: 'Cambiar objetivo', onclick: () => {
+          const v = prompt('Objetivo de palabras', String(objetivo));
+          const n = Number(String(v || '').replace(/\D/g, ''));
+          if (n > 0) { ix.objetivo = n; store.saveIndex(); openStats(); }
+        } }, `de ${fmt(objetivo)} · ${pct}%`)),
+      el('div', { class: 'progress-track' }, el('div', { class: 'progress-fill', style: `width:${pct}%` }))),
+    el('div', { class: 'tiles' },
+      tile(String(caps.length), 'capítulos', `${cerrados} cerrados · ${enRev} en revisión · ${ix.partes.length} parte(s)`),
+      tile(dias ? String(dias) : '—', 'días desde el inicio', inicio ? `desde el ${inicio.split('-').reverse().join('/')}` : ''),
+      tile(`+${fmt(semana)}`, 'palabras esta semana', caps.length ? `media de ${fmt(Math.round(total / Math.max(1, caps.length)))} por capítulo` : ''),
+      tile(String(versiones), 'versiones subidas', ''),
+      tile(String(personajes), 'personajes', ''),
+      tile(String(notas), 'notas', sinClas ? `${sinClas} sin clasificar` : 'todas clasificadas'),
+      tile(String(docs), 'documentos', `${docsUso} en uso`),
+      tile(store.claude?.ultima ? store.claude.ultima.fecha.slice(5).split(' ')[0].split('-').reverse().join('/') : '—', 'última pasada de Claude', store.claude?.ultima?.fecha.slice(11) || '')),
+    el('h3', {}, 'Ritmo · palabras nuevas por día (14 días)'), bars,
+    el('h3', {}, 'Palabras por trama principal'), porLane('tramas'),
+    el('h3', {}, 'Palabras por tiempo'), porLane('tiempos'),
+    el('div', { class: 'row between export-row' },
+      el('span', { class: 'small' }, 'Crea un Google Doc con todos los capítulos en orden, en la carpeta «exportaciones». Desde ahí puedes descargarlo en Word o PDF.'),
+      exportBtn),
+  );
+}
 
 // ---------- Tipografía ----------
 const FONTS = {

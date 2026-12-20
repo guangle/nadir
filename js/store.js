@@ -179,6 +179,11 @@ export class Store {
       delete c.trama;
       if (!c.contexto) c.contexto = {};
     }
+    if (!this.index.iniciada) {
+      const fechas = Object.values(this.index.capitulos).map((c) => c.creado).filter(Boolean).sort();
+      this.index.iniciada = fechas[0] || stampTime();
+      if (text) this.saveIndex();
+    }
     if (!text) this.saveIndex();
     return this.index;
   }
@@ -265,6 +270,7 @@ export class Store {
     c.actualizado = stampTime();
     if (words != null) c.palabras = words;
     if (touchLast) this.index.ultimoCapitulo = id;
+    this.logProgress();
     this.write(`capitulos/${id}.md`, this.chapterFile(id, body));
     this.saveIndex();
   }
@@ -280,6 +286,49 @@ export class Store {
     await this.addTask(tarea, { capitulo: id, version: n, titulo: c.titulo, detalle: '' });
     await this.saveIndex({ now: true });
     return n;
+  }
+
+  // Palabras totales por día, para ver el ritmo.
+  totalWords() { return Object.values(this.index.capitulos).reduce((a, c) => a + (c.palabras || 0), 0); }
+
+  logProgress() {
+    const ix = this.index;
+    ix.progreso = ix.progreso || {};
+    ix.progreso[stamp()] = this.totalWords();
+  }
+
+  // ---------- Manuscrito ----------
+  async manuscriptHtml() {
+    const ix = this.index;
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const inline = (s) => esc(s).replace(/\\\*/g, '\u0000').replace(/\*\*([^*]+?)\*\*/g, '<b>$1</b>').replace(/\*([^*]+?)\*/g, '<i>$1</i>').replace(/\u0000/g, '*').replace(/\n/g, '<br>');
+    const total = this.totalWords();
+    let html = `<html><head><meta charset="utf-8"></head><body style="font-family:Georgia,serif;font-size:12pt;line-height:1.5">`;
+    html += `<h1 style="text-align:center">${esc(ix.titulo || 'Nadir')}</h1>`;
+    html += `<p style="text-align:center"><i>Manuscrito en curso · ${stampTime()} · ${total.toLocaleString('es-ES')} palabras</i></p>`;
+    let n = 0;
+    for (const p of ix.partes) {
+      if (!p.capitulos.length) continue;
+      html += `<h1 style="page-break-before:always;text-align:center">${esc(p.titulo)}</h1>`;
+      for (const id of p.capitulos) {
+        n++;
+        const c = ix.capitulos[id];
+        const md = await this.loadChapter(id);
+        html += `<h2>${n}. ${esc(c.titulo || 'Sin título')}</h2>`;
+        for (const b of md.replace(/\r/g, '').split(/\n{2,}/).map((x) => x.trim()).filter(Boolean)) {
+          if (/^(\*\s*){3,}$/.test(b)) html += '<p style="text-align:center">* * *</p>';
+          else html += `<p style="text-indent:1.2em;margin:0">${inline(b)}</p>`;
+        }
+      }
+    }
+    return html + '</body></html>';
+  }
+
+  async exportManuscript() {
+    const html = await this.manuscriptHtml();
+    const d = new Date();
+    const name = `${this.index.titulo || 'Nadir'} · manuscrito ${stamp(d)} ${pad(d.getHours())}${pad(d.getMinutes())} (${this.totalWords().toLocaleString('es-ES')} palabras)`;
+    return this.backend.createDoc('exportaciones', name, html);
   }
 
   // ---------- Tramas y tiempos (nada esculpido en piedra) ----------

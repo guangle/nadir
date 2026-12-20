@@ -138,6 +138,22 @@ export class DriveBackend {
     return newId;
   }
 
+  // Crea un Google Doc (convertido desde HTML) en una carpeta. Devuelve su enlace.
+  async createDoc(dirPath, name, html) {
+    await this.ready();
+    const dirId = await this.dir(dirPath, true);
+    const boundary = 'nadir' + Math.random().toString(36).slice(2);
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+      JSON.stringify({ name, parents: [dirId], mimeType: 'application/vnd.google-apps.document' }) +
+      `\r\n--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n` +
+      html + `\r\n--${boundary}--`;
+    const r = await call(`${UPLOAD}/files?uploadType=multipart&fields=id,webViewLink`, {
+      method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body,
+    });
+    return (await r.json()).webViewLink;
+  }
+
   async list(path) {
     await this.ready();
     const dirId = await this.dir(path, false);
@@ -163,6 +179,13 @@ export class DemoBackend {
   async init() {}
   key(p) { return 'nadir.demo.' + p; }
   async read(path) { return localStorage.getItem(this.key(path)); }
+  async createDoc(dirPath, name, html) {
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name + '.html'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return null;
+  }
   async write(path, content) { localStorage.setItem(this.key(path), content); return path; }
   async list(path) {
     const pre = this.key(path.endsWith('/') ? path : path + '/');

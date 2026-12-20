@@ -42,6 +42,7 @@ Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 | `claude/revisiones/c-0001_v3_AAAA-MM-DD.md` | Informe de revisión básica de una versión |
 | `claude/revisiones/c-0001_v3_AAAA-MM-DD_profunda.md` | Informe de revisión profunda (al cerrar) |
 | `claude/estructura/AAAA-MM-DD_<slug>.md` | Cómo aplicar una nota de estructura a lo escrito |
+| `exportaciones/` | Manuscritos exportados como Google Docs (desde la app o cada domingo por la tarea semanal). Carpeta compartida: cualquiera de los dos crea documentos nuevos |
 | `claude/sugerencias-docs/AAAA-MM-DD_<tarea>.json` | Temas de documentación propuestos para unos capítulos: `{id, fecha, capitulos, sugerencias: [{id, titulo, tipo, porque, pedido}]}` |
 | `claude/documentacion/<slug>.md` | Documentación: `# Título`, líneas `Tipo: hecho real` o `Tipo: invención del universo`, `Fecha: AAAA-MM-DD` y `Pedido: …`, el texto y, si es real, `## Fuentes` |
 
