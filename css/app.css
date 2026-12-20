@@ -335,6 +335,11 @@ mark { background: #f1dfa8; color: var(--ink); border-radius: 2px; }
   .seg button { font-size: 12px; }
   #char-text { min-height: 40vh; }
   button.props { padding: 4px 8px; }
+  #btn-lock { display: none !important; }
+  body[data-section="novela"][data-view="reader"] #btn-lock { display: initial !important; }
+  body.unlocked #btn-lock { color: var(--accent); }
+  body.unlocked #toolbar.only-desktop { display: flex !important; }
+  body.unlocked .prose { box-shadow: inset 3px 0 0 var(--accent); }
   .fab {
     position: fixed; right: 18px; bottom: calc(18px + env(safe-area-inset-bottom));
     background: var(--accent); color: #fff; border: none; border-radius: 28px;

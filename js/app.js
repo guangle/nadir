@@ -30,6 +30,7 @@ let currentChar = null; // personaje abierto
 let inboxFilter = 'todas';
 let inboxCache = null;
 let dirty = false;
+let unlocked = false; // móvil: escritura desbloqueada a propósito
 let saveTimer = null;
 let notesTimer = null;
 let charTimer = null;
@@ -203,7 +204,7 @@ $('#status').addEventListener('click', async () => {
 for (const b of $$('#nav button')) b.addEventListener('click', () => setSection(b.dataset.sec));
 
 function setSection(sec) {
-  if (section === 'novela' && sec !== 'novela') saveNow();
+  if (section === 'novela' && sec !== 'novela') { setLock(false); saveNow(); }
   section = sec;
   for (const b of $$('#nav button')) b.classList.toggle('on', b.dataset.sec === sec);
   $('#side-novela').hidden = sec !== 'novela';
@@ -334,8 +335,27 @@ function setChapterButtons(on) {
   for (const b of $$('.needs-chapter')) b.disabled = !on;
 }
 
+// Candado del móvil: cerrado por defecto; se vuelve a cerrar al salir del capítulo.
+function setLock(open) {
+  if (!open && unlocked) saveNow();
+  unlocked = open;
+  document.body.classList.toggle('unlocked', open);
+  const b = $('#btn-lock');
+  b.textContent = open ? '🔓' : '🔒';
+  b.title = open ? 'Bloquear escritura' : 'Activar escritura';
+  b.setAttribute('aria-pressed', String(open));
+  if (current) editor.setEditable(!isMobile() || open);
+}
+
+$('#btn-lock').addEventListener('click', () => {
+  setLock(!unlocked);
+  if (unlocked) { toast('Escritura activada en este capítulo.'); $('#editor').focus(); }
+  else toast('Escritura bloqueada.');
+});
+
 async function openChapter(id, { keepScroll = false } = {}) {
   if (section !== 'novela') setSection('novela');
+  if (id !== current) setLock(false);
   if (current && dirty) saveNow();
   const prevScroll = $('#main').scrollTop;
   if (current && current !== id) localStorage.setItem('nadir.scroll.' + current, String(prevScroll));
@@ -357,7 +377,7 @@ async function openChapter(id, { keepScroll = false } = {}) {
     toast('No se pudo abrir el capítulo: ' + e.message, 6000);
     return;
   }
-  editor.setEditable(!isMobile());
+  editor.setEditable(!isMobile() || unlocked);
   dirty = false;
   updateWords();
   $('#main').scrollTop = keepScroll ? prevScroll : Number(localStorage.getItem('nadir.scroll.' + id) || 0);
@@ -408,11 +428,12 @@ for (const b of $$('#toolbar button')) {
 }
 
 $('#btn-back').addEventListener('click', () => {
+  setLock(false);
   saveNow();
   document.body.dataset.view = 'tree';
 });
 
-mq.addEventListener('change', () => { if (current) editor.setEditable(!isMobile()); });
+mq.addEventListener('change', () => { if (current) editor.setEditable(!isMobile() || unlocked); });
 
 // ---------- Subir versión ----------
 $('#btn-version').addEventListener('click', async () => {
