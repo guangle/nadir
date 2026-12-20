@@ -73,6 +73,15 @@ a { color: var(--accent); }
 .status[data-state="auth"], .status[data-state="error"] { color: var(--bad); border-color: var(--bad); }
 .status[data-state="demo"] .dot { background: var(--warn); }
 
+/* ---------- Aviso de conexión ---------- */
+#conn-banner { flex: none; display: flex; align-items: center; justify-content: center; gap: 14px; padding: 10px 16px; font-size: 15px; font-weight: 600; color: #fff; text-align: center; }
+#conn-banner[data-kind="bad"] { background: var(--bad); }
+#conn-banner[data-kind="warn"] { background: var(--warn); }
+#conn-banner button { background: #fff; color: var(--ink); border: none; font-weight: 600; white-space: nowrap; }
+#dlg-auth { width: min(480px, 92vw); border-color: var(--bad); }
+#dlg-auth h2 { color: var(--bad); font-size: 21px; }
+@media (max-width: 900px) { #conn-banner { font-size: 14px; flex-direction: column; gap: 8px; } }
+
 /* ---------- Distribución ---------- */
 #layout { flex: 1; min-height: 0; display: flex; }
 #sidebar {

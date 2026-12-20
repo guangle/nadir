@@ -1,5 +1,5 @@
 import { CONFIG } from './config.js';
-import { initAuth, signIn, getToken, signOut } from './auth.js';
+import { initAuth, signIn, getToken, signOut, tokenExpiresAt } from './auth.js';
 import { DriveBackend, DemoBackend, AuthError } from './drive.js';
 import { Store, Status, slugify, PALETTE } from './store.js';
 import { renderMap, laneInfo } from './map.js';
@@ -175,7 +175,67 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------- Estado de Drive ----------
+// ---------- Avisos grandes de conexión ----------
+let authDismissed = false;
+let expiryWarn = false;
+
+function banner(kind, msg, btn, action) {
+  const el_ = $('#conn-banner');
+  if (!kind) { el_.hidden = true; return; }
+  el_.hidden = false;
+  el_.dataset.kind = kind;
+  $('#conn-msg').textContent = msg;
+  const b = $('#conn-btn');
+  b.textContent = btn;
+  b.onclick = action;
+}
+
+async function reconnect() {
+  try {
+    await signIn();
+    authDismissed = false;
+    expiryWarn = false;
+    if ($('#dlg-auth').open) $('#dlg-auth').close();
+    store.setStatus(Status.PENDING);
+    await store.flush();
+    toast('Reconectado con Google. Todo subido.');
+    refreshClaude();
+  } catch (e) {
+    toast('No se pudo reconectar: ' + e.message, 6000);
+  }
+}
+
+$('#auth-now').addEventListener('click', reconnect);
+$('#auth-later').addEventListener('click', () => { authDismissed = true; $('#dlg-auth').close(); });
+
+function renderConnection() {
+  if (demo || !store) return;
+  const s = store.status;
+  if (s === Status.AUTH) {
+    banner('bad', 'Sin conexión con Google: no se está guardando en Drive. Lo que escribas queda en este navegador.', 'Reconectar ahora', reconnect);
+    if (!authDismissed && !$('#dlg-auth').open) $('#dlg-auth').showModal();
+    return;
+  }
+  if ($('#dlg-auth').open) $('#dlg-auth').close();
+  if (s === Status.OFFLINE) banner('warn', 'Sin internet: lo que escribas se guarda en este navegador y se subirá al volver la conexión.', 'Reintentar', () => store.flush());
+  else if (s === Status.ERROR) banner('bad', 'Error al guardar en Google Drive.', 'Reintentar', () => store.flush());
+  else if (expiryWarn) banner('warn', 'La sesión de Google caduca en unos minutos.', 'Renovar ahora', reconnect);
+  else banner(null);
+}
+
+// Vigila la caducidad de la sesión aunque no se esté guardando nada.
+setInterval(() => {
+  if (demo || !store) return;
+  const left = tokenExpiresAt() - Date.now();
+  if (left <= 0 && store.status !== Status.AUTH) store.setStatus(Status.AUTH);
+  else if (left > 0) {
+    const warn = left < 5 * 60 * 1000;
+    if (warn !== expiryWarn) { expiryWarn = warn; renderConnection(); }
+  }
+}, 20000);
+
 function renderStatus() {
+  renderConnection();
   const b = $('#status');
   const label = b.querySelector('.label');
   b.dataset.state = store.status;
@@ -193,8 +253,7 @@ function renderStatus() {
 $('#status').addEventListener('click', async () => {
   if (demo) return;
   if (store.status === Status.AUTH) {
-    try { await signIn(); store.setStatus(Status.PENDING); await store.flush(); toast('Reconectado. Todo subido.'); refreshClaude(); }
-    catch (e) { toast('No se pudo reconectar: ' + e.message); }
+    await reconnect();
   } else {
     await store.flush();
   }

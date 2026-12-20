@@ -41,6 +41,11 @@
       </div>
     </header>
 
+    <div id="conn-banner" hidden role="alert">
+      <span id="conn-msg"></span>
+      <button id="conn-btn"></button>
+    </div>
+
     <div id="layout">
       <nav id="sidebar">
         <div id="nav" class="seg">
@@ -199,6 +204,16 @@
         <button id="note-save" class="primary">Guardar</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="dlg-auth">
+    <h2>Se ha perdido la conexión con Google</h2>
+    <p>La sesión de Google ha caducado y ahora mismo <strong>no se está guardando nada en Drive</strong>.</p>
+    <p class="small">Lo que escribas mientras tanto queda guardado en este navegador y se subirá en cuanto reconectes.</p>
+    <div class="row end">
+      <button id="auth-later" class="ghost">Seguir sin conexión</button>
+      <button id="auth-now" class="primary">Reconectar con Google</button>
+    </div>
   </dialog>
 
   <dialog id="dlg-stats">
