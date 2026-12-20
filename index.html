@@ -46,7 +46,7 @@
           <button data-sec="mapa">Mapa</button>
           <button data-sec="personajes">Personajes</button>
           <button data-sec="bandeja">Bandeja <span id="inbox-count"></span></button>
-          <button data-sec="docs">Docs</button>
+          <button data-sec="docs">Docs <span id="docs-count"></span></button>
         </div>
         <div id="side-novela">
           <input id="novel-search" type="search" placeholder="Buscar en la novela" lang="es">
@@ -81,6 +81,12 @@
         <div id="side-docs" hidden>
           <input id="docs-search" type="search" placeholder="Buscar en la documentación" lang="es">
           <ul id="docs-filters" class="plain-list"></ul>
+          <div class="side-block ask-doc">
+            <div class="side-label">Que Claude sugiera</div>
+            <p class="small">Elige capítulos: esa noche Claude los lee y te propone qué documentar para darles textura. Tú decides qué se escribe.</p>
+            <div id="sugg-chapters" class="check-list"></div>
+            <button id="sugg-ask-btn">Pedir sugerencias para esta noche</button>
+          </div>
           <div class="side-block ask-doc">
             <div class="side-label">Pedir documentación</div>
             <textarea id="doc-ask" lang="es" placeholder="Qué quieres saber o qué hay que inventar (p. ej. «cómo funciona una estación de amarre de cable submarino»)"></textarea>
@@ -134,6 +140,7 @@
         <div id="pane-docs" class="pane" hidden>
           <h1 id="docs-title">Documentación</h1>
           <p class="small">Cada artículo dice si es un <span class="chip real">hecho real</span> (con fuentes) o una <span class="chip universo">invención del universo</span>. Marca lo que uses para saber qué es canon.</p>
+          <div id="docs-sugg"></div>
           <div id="docs-list"></div>
         </div>
         <div id="pane-personaje" class="pane" hidden>
@@ -213,6 +220,13 @@
     </label>
   </div>
 
+  <div id="busy" hidden role="alertdialog" aria-live="assertive">
+    <div class="busy-card">
+      <div class="spinner"></div>
+      <p id="busy-msg">Guardando en Google Drive…</p>
+      <p class="small">No cierres la app hasta que termine.</p>
+    </div>
+  </div>
   <div id="toast" role="status"></div>
   <script type="module" src="js/app.js"></script>
 </body>

@@ -16,7 +16,7 @@ const TIPOS = {
   frase: 'Frase', cajon: 'Cajón de sastre', personaje: 'Personaje', correccion: 'Corrección',
   estructura: 'Estructura', documentacion: 'Documentación', idea: 'Idea',
 };
-const TAREAS = { 'revision-basica': 'Revisión básica', 'revision-profunda': 'Revisión profunda', peticion: 'Petición', estructura: 'Estructura', contexto: 'Contexto', documentacion: 'Documentación' };
+const TAREAS = { 'sugerir-docs': 'Sugerir documentación', 'revision-basica': 'Revisión básica', 'revision-profunda': 'Revisión profunda', peticion: 'Petición', estructura: 'Estructura', contexto: 'Contexto', documentacion: 'Documentación' };
 const DOC_TIPOS = { real: 'Hecho real', universo: 'Invención del universo', otro: 'Sin tipo' };
 const DOC_ESTADOS = { pendiente: 'Por leer', uso: 'Lo uso', descartado: 'Descartado' };
 const CTX_FIELDS = [['ocurre', 'Qué ocurre'], ['desde', 'De dónde vengo'], ['hacia', 'Hacia dónde va'], ['suceder', 'Qué tiene que suceder'], ['personajes', 'En qué punto están los personajes']];
@@ -40,6 +40,7 @@ let mapCard = null; // {type:'station'|'lane', id}
 let docsFilter = 'todo';
 let docsCache = null;
 let openDoc = null;
+let docSuggCache = null;
 
 // ---------- Utilidades ----------
 function toast(msg, ms = 3200) {
@@ -48,6 +49,26 @@ function toast(msg, ms = 3200) {
   t.classList.add('show');
   clearTimeout(toast.t);
   toast.t = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+// Pantalla de espera para las acciones explícitas: bloquea hasta que Drive confirma.
+async function busy(msg, fn) {
+  const ov = $('#busy');
+  $('#busy-msg').textContent = msg;
+  ov.hidden = false;
+  const t0 = Date.now();
+  try {
+    const r = await fn();
+    const ok = await store.flush();
+    if (ok === false && !demo) toast('No se pudo subir a Drive ahora. Queda guardado en este navegador y se subirá al reconectar.', 6500);
+    return r;
+  } catch (e) {
+    console.error(e);
+    toast('Algo ha fallado: ' + e.message, 6500);
+    return undefined;
+  } finally {
+    setTimeout(() => { ov.hidden = true; }, Math.max(0, 500 - (Date.now() - t0)));
+  }
 }
 
 function el(tag, attrs = {}, ...children) {
@@ -105,12 +126,16 @@ async function start(backend) {
   renderStatus();
   editor = new ChapterEditor($('#editor'), { onChange: onEdit });
   try {
+    $('#busy-msg').textContent = 'Cargando la novela desde Google Drive…';
+    $('#busy').hidden = false;
     await store.loadIndex();
   } catch (e) {
+    $('#busy').hidden = true;
     if (e instanceof AuthError) { showLogin('La sesión de Google ha caducado. Vuelve a entrar.'); return; }
     toast('No se pudo leer el proyecto: ' + e.message, 8000);
     return;
   }
+  $('#busy').hidden = true;
   if (!store.index.partes.length) store.addPart('Primera parte');
   renderTree();
   const last = store.index.ultimoCapitulo || localStorage.getItem('nadir.last');
@@ -133,7 +158,11 @@ async function refreshClaude() {
   const n = store.proposals.reduce((a, p) => a + p.pendientes, 0);
   $('#btn-props').hidden = n === 0;
   $('#props-count').textContent = n ? `· ${n}` : '';
+  try { docSuggCache = await store.loadDocSuggestions(); } catch { docSuggCache = []; }
+  const ns = docSuggCache.filter((x) => x.estado === 'pendiente').length;
+  $('#docs-count').textContent = ns ? `· ${ns}` : '';
   renderTree();
+  if (section === 'docs') renderDocs();
   if (!$('#panel').hidden) renderPanel();
   if (section === 'personajes') renderCharList();
   if (section === 'mapa') renderMapSection();
@@ -391,9 +420,10 @@ $('#btn-version').addEventListener('click', async () => {
   saveNow();
   const c = store.index.capitulos[current];
   if (!confirm(`¿Subir «${c.titulo}» a la versión ${(c.version || 0) + 1}?\nSe guarda una copia fechada y se pide a Claude la revisión básica para esta noche.`)) return;
-  const n = await store.newVersion(current, editor.markdown());
+  const body = editor.markdown();
+  const n = await busy('Guardando la versión en Google Drive…', () => store.newVersion(current, body));
   renderTree();
-  toast(`Versión ${n} guardada. Revisión básica en cola para esta noche.`);
+  if (n) toast(`Versión ${n} guardada. Revisión básica en cola para esta noche.`);
 });
 
 // ---------- Apuntar ----------
@@ -422,9 +452,9 @@ $('#note-save').addEventListener('click', async (e) => {
   const extra = { origen: isMobile() ? 'móvil' : 'escritorio', pasaje: notePassage };
   if (section === 'novela' && current) extra.capitulo = current;
   const body = section === 'personajes' && currentChar ? `[Personaje: ${currentChar.nombre}] ${text}` : text;
-  await store.addNote(body, extra);
+  const ok = await busy('Guardando la nota en Google Drive…', () => store.addNote(body, extra));
   inboxCache = null;
-  toast('Apuntado en la bandeja.');
+  if (ok) toast('Apuntado en la bandeja.');
   if (section === 'bandeja') renderInbox();
 });
 
@@ -505,7 +535,8 @@ function renderProposals() {
 
 async function resolve(p, c, decision) {
   if (p.capitulo === current) saveNow();
-  const estado = await store.resolveChange(p, c, decision);
+  const estado = await busy(decision === 'aceptado' ? 'Aplicando el cambio y guardando en Google Drive…' : 'Guardando en Google Drive…', () => store.resolveChange(p, c, decision));
+  if (!estado) return;
   if (estado === 'no-encontrado') toast('Ese texto ya no está en el capítulo; la propuesta se descarta.');
   else if (estado === 'aceptado') toast('Cambio aplicado.');
   if (estado === 'aceptado' && p.capitulo === current) await openChapter(current, { keepScroll: true });
@@ -552,7 +583,7 @@ async function renderState() {
     el('div', { class: 'row end' }, el('button', { onclick: async () => {
       const t = ask.value.trim();
       if (!t) return;
-      await store.addTask('peticion', { detalle: t });
+      await busy('Enviando la petición a la cola…', () => store.addTask('peticion', { detalle: t }));
       ask.value = '';
       toast('Petición en cola para esta noche.');
       renderState();
@@ -629,10 +660,12 @@ function renderContext() {
     if (v === 'cerrado' && c.estado !== 'cerrado') {
       if (!confirm('Cerrar el capítulo guarda una versión y pide a Claude la revisión profunda de estilo para esta noche. ¿Seguir?')) { e.target.value = c.estado || 'borrador'; return; }
       if (id === current) saveNow();
-      const body = id === current ? editor.markdown() : await store.loadChapter(id);
-      store.setChapterMeta(id, { estado: v });
-      const n = await store.newVersion(id, body, { tarea: 'revision-profunda' });
-      toast(`Capítulo cerrado (versión ${n}). Revisión profunda en cola para esta noche.`);
+      const n = await busy('Cerrando el capítulo y guardando en Google Drive…', async () => {
+        const body = id === current ? editor.markdown() : await store.loadChapter(id);
+        store.setChapterMeta(id, { estado: v });
+        return store.newVersion(id, body, { tarea: 'revision-profunda' });
+      });
+      if (n) toast(`Capítulo cerrado (versión ${n}). Revisión profunda en cola para esta noche.`);
     } else store.setChapterMeta(id, { estado: v });
     renderTree();
   } },
@@ -657,9 +690,9 @@ function renderContext() {
     }
   }
   box.append(el('div', { class: 'row end' }, el('button', { class: 'small-btn', onclick: async () => {
-    await store.addTask('contexto', { capitulo: id, version: c.version || 0, titulo: c.titulo });
+    await busy('Enviando la petición a la cola…', () => store.addTask('contexto', { capitulo: id, version: c.version || 0, titulo: c.titulo }));
     toast('Claude propondrá el contexto esta noche. Tú decides qué usar.');
-  } }, 'Pedir a Claude que lo proponga')));
+  } }, 'Pedir a Claude que lo proponga'), el('button', { class: 'small-btn', onclick: () => askDocSuggestions([id]) }, 'Sugerir documentación')));
 }
 
 // ---------- Mapa ----------
@@ -823,7 +856,7 @@ $('#struct-save').addEventListener('click', async () => {
   const t = $('#struct-text').value.trim();
   if (!t) return;
   const ask = $('#struct-ask').checked;
-  await store.addStructureNote(t, ask);
+  await busy('Guardando la nota de estructura en Google Drive…', () => store.addStructureNote(t, ask));
   $('#struct-text').value = '';
   toast(ask ? 'Nota guardada. Claude propondrá cómo aplicarla esta noche.' : 'Nota guardada.');
   renderStructure();
@@ -833,7 +866,55 @@ $('#struct-save').addEventListener('click', async () => {
 // ---------- Documentación ----------
 const DOC_FILTROS = [['todo', 'Todo'], ['real', 'Hechos reales'], ['universo', 'Invención del universo'], ['uso', 'Lo uso'], ['pendiente', 'Por leer'], ['descartado', 'Descartados']];
 
+async function askDocSuggestions(ids) {
+  if (!ids.length) { toast('Marca al menos un capítulo.'); return; }
+  const titulos = ids.map((id) => chTitle(id));
+  await busy('Enviando la petición a la cola…', () => store.addTask('sugerir-docs', { capitulos: ids, detalle: titulos.join(' · ') }));
+  toast('Esta noche Claude leerá ' + (ids.length === 1 ? `«${titulos[0]}»` : `${ids.length} capítulos`) + ' y te propondrá documentación.');
+}
+
+function renderSuggChapters() {
+  const box = $('#sugg-chapters');
+  const prev = new Set([...box.querySelectorAll('input:checked')].map((i) => i.value));
+  box.innerHTML = '';
+  const order = store.order();
+  if (!order.length) { box.append(el('p', { class: 'small' }, 'Aún no hay capítulos.')); return; }
+  order.forEach((id, i) => box.append(el('label', {}, el('input', { type: 'checkbox', value: id, checked: prev.has(id) }), ` ${i + 1}. ${chTitle(id)}`)));
+}
+
+$('#sugg-ask-btn').addEventListener('click', () => {
+  const ids = [...$$('#sugg-chapters input:checked')].map((i) => i.value);
+  askDocSuggestions(ids).then(() => { for (const i of $$('#sugg-chapters input')) i.checked = false; });
+});
+
+function renderDocSuggestions() {
+  const box = $('#docs-sugg');
+  box.innerHTML = '';
+  const pend = (docSuggCache || []).filter((x) => x.estado === 'pendiente');
+  if (!pend.length) return;
+  const order = store.order();
+  box.append(el('h3', {}, `Claude sugiere documentar (${pend.length})`));
+  for (const sg of pend) {
+    const caps = sg.capitulos.map((id) => `${order.indexOf(id) + 1}. ${chTitle(id)}`).join(' · ');
+    box.append(el('div', { class: 'sugg-card' },
+      el('div', { class: 'chips' }, el('span', { class: `chip ${sg.tipo === 'universo' ? 'universo' : sg.tipo === 'real' ? 'real' : 'otro'}` }, DOC_TIPOS[sg.tipo] || 'A decidir'), caps ? el('span', { class: 'small' }, caps) : null),
+      el('h4', {}, sg.titulo),
+      sg.porque ? el('p', { class: 'small-prose' }, sg.porque) : null,
+      el('div', { class: 'row' },
+        el('button', { class: 'primary small-btn', onclick: async () => {
+          await busy('Encargando el artículo para esta noche…', () => store.resolveDocSuggestion(sg, 'aceptada'));
+          toast('Encargado: el artículo llegará tras la pasada de esta noche.'); refreshClaude();
+        } }, 'Quiero leerlo'),
+        el('button', { class: 'small-btn', onclick: async () => {
+          await busy('Guardando en Google Drive…', () => store.resolveDocSuggestion(sg, 'rechazada')); refreshClaude();
+        } }, 'No, gracias')),
+    ));
+  }
+}
+
 async function renderDocs() {
+  renderSuggChapters();
+  renderDocSuggestions();
   const list = $('#docs-list');
   if (!docsCache) { list.innerHTML = '<p class="small">Cargando…</p>'; docsCache = await store.listDocs(); }
   const docs = docsCache;
@@ -865,7 +946,7 @@ async function renderDocs() {
       isOpen ? el('div', { class: 'row' },
         ['uso', 'pendiente', 'descartado'].map((st) => el('button', {
           class: 'small-btn' + (d.estado === st ? ' primary' : ''),
-          onclick: async () => { await store.setDocState(d.archivo, st); d.estado = st; renderDocs(); },
+          onclick: async () => { await busy('Guardando en Google Drive…', () => store.setDocState(d.archivo, st)); d.estado = st; renderDocs(); },
         }, DOC_ESTADOS[st]))) : null,
     ));
   }
@@ -881,7 +962,7 @@ $('#docs-search').addEventListener('input', () => { if (section === 'docs') rend
 $('#doc-ask-btn').addEventListener('click', async () => {
   const t = $('#doc-ask').value.trim();
   if (!t) return;
-  await store.addTask('documentacion', { detalle: t, modo: $('#doc-mode').value });
+  await busy('Enviando la petición a la cola…', () => store.addTask('documentacion', { detalle: t, modo: $('#doc-mode').value }));
   $('#doc-ask').value = '';
   toast('Pedido. Llegará tras la pasada de esta noche.');
 });
@@ -943,8 +1024,7 @@ $('#btn-add-char').addEventListener('click', async () => {
   let i = 2;
   const base = slug;
   while (existing.has(slug)) slug = `${base}-${i++}`;
-  store.saveCharacter(slug, nombre.trim(), '');
-  await store.flush();
+  await busy('Creando el personaje en Google Drive…', async () => store.saveCharacter(slug, nombre.trim(), ''));
   const c = { slug, nombre: nombre.trim(), propio: true };
   openCharacter(c);
 });

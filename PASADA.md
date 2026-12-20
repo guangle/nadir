@@ -21,13 +21,14 @@ La escritura de *Nadir* es de Juanje, de principio a fin. Tú no escribes prosa 
 - `notas/capitulos/c-0001.md`: notas de trabajo de cada capítulo.
 - `personajes/<slug>.md`: lo que Juanje dice de cada personaje (cabecera `nombre`).
 - `notas/estructura.md`: sus notas de estructura, la más reciente arriba.
-- `claude/cola.json`: tareas `{id, fecha, tipo, capitulo?, version?, titulo?, detalle?}`. Tipos: `revision-basica`, `revision-profunda`, `peticion`, `documentacion` (con `modo`: `auto`, `real` o `universo`), `estructura`, `contexto`.
+- `claude/cola.json`: tareas `{id, fecha, tipo, capitulo?, version?, titulo?, detalle?}`. Tipos: `revision-basica`, `revision-profunda`, `peticion`, `documentacion` (con `modo`: `auto`, `real` o `universo`), `sugerir-docs` (con `capitulos`: lista de ids), `estructura`, `contexto`.
 - `claude/resoluciones.json`: qué propuestas aceptó o rechazó.
+- `claude/sugerencias-estado.json`: qué sugerencias de documentación aceptó o rechazó (las aceptadas ya le llegan como tareas `documentacion`).
 - `claude/docs-estado.json`: qué documentos marcó como `uso` (para él son canon del universo o datos que usa) y cuáles `descartado` (ignóralos).
 
 ### Tus archivos (solo creas archivos nuevos)
 
-Nunca modifiques, muevas ni borres nada. Crea siempre con `create_file`, indicando `parentId`, `contentMimeType` (`application/json` o `text/markdown`) y `disableConversionToGoogleType: true`. Si una subcarpeta de `claude` (`propuestas`, `revisiones`, `estructura`, `documentacion`) no existe, créala con `contentMimeType: application/vnd.google-apps.folder`.
+Nunca modifiques, muevas ni borres nada. Crea siempre con `create_file`, indicando `parentId`, `contentMimeType` (`application/json` o `text/markdown`) y `disableConversionToGoogleType: true`. Si una subcarpeta de `claude` (`propuestas`, `revisiones`, `estructura`, `documentacion`, `sugerencias-docs`) no existe, créala con `contentMimeType: application/vnd.google-apps.folder`.
 
 ## Pasos
 
@@ -78,6 +79,22 @@ Tres párrafos, unos cinco minutos de lectura, pensados para que le sirvan a la 
    - `modo: universo` → `Tipo: invención del universo`, sin fuentes. Constrúyelo sobre lo que ya existe: capítulos, notas, personajes y documentación marcada `uso`, sin contradecirlo. Es una propuesta: Juanje decide si es canon.
    - `modo: auto` → elige y decláralo. Nunca mezcles hechos reales e invenciones en un mismo documento.
    - Otras peticiones: haz lo que se pueda hacer sin escribir prosa de la novela y explícalo en la `nota` de la tarea. Si no puedes hacerla bien, márcala `omitida` con una nota.
+
+7b. **Sugerencias de documentación** (tareas `sugerir-docs`). Lee los capítulos indicados en `capitulos` (y sus notas, el contexto y la documentación que ya existe, para no repetir). Propón de 4 a 6 temas que le darían textura a esos capítulos: lugares, oficios, procedimientos, ciencia, historia o costumbres de Cádiz reales que aparecen o rozan el texto, y piezas del universo inventado que lo harían más denso. Evita lo obvio y lo que ya está documentado. Crea `claude/sugerencias-docs/AAAA-MM-DD_<id de la tarea>.json`:
+
+```json
+{
+  "formato": 1, "id": "sd-AAAAMMDD-<id de la tarea>", "fecha": "AAAA-MM-DD HH:MM", "tarea": "t-…",
+  "capitulos": ["c-0002"],
+  "sugerencias": [
+    { "id": "1", "titulo": "…", "tipo": "real | universo",
+      "porque": "Qué textura aporta, señalando el pasaje o la escena concreta.",
+      "pedido": "Cómo se encargaría el artículo, en una frase." }
+  ]
+}
+```
+
+   No escribas los artículos: solo los propones. Juanje acepta los que quiere y la noche siguiente te llegan como tareas `documentacion`.
 
 8. **Pasada** (siempre, aunque no haya nada que hacer; es lo que la app muestra). Crea `claude/pasadas/AAAA-MM-DD_HHMM.json` con la hora de Madrid:
 

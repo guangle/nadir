@@ -18,6 +18,7 @@ La app y Claude nunca hablan entre sí: se comunican mediante archivos en la car
 | `claude/cola.json` | Tareas pedidas a Claude |
 | `claude/resoluciones.json` | Qué cambios propuestos aceptó o rechazó Juan |
 | `claude/docs-estado.json` | Estado de cada documento: `uso` (es canon / lo uso) o `descartado` |
+| `claude/sugerencias-estado.json` | Sugerencias de documentación aceptadas o rechazadas (`{id: {sugerencia: 'aceptada' \| 'rechazada'}}`) |
 
 ### `claude/cola.json`
 
@@ -28,7 +29,7 @@ La app y Claude nunca hablan entre sí: se comunican mediante archivos en la car
 ] }
 ```
 
-Tipos: `revision-basica` (al subir versión), `revision-profunda` (al cerrar un capítulo), `peticion` (texto libre en `detalle`), `documentacion` (`detalle` y `modo`: `auto`, `real` o `universo`), `estructura` (una nota de estructura en `detalle`: cómo aplicarla a lo escrito) y `contexto` (proponer el contexto de `capitulo`).
+Tipos: `revision-basica` (al subir versión), `revision-profunda` (al cerrar un capítulo), `peticion` (texto libre en `detalle`), `documentacion` (`detalle` y `modo`: `auto`, `real` o `universo`), `sugerir-docs` (`capitulos`: lista de ids; Claude propone temas de documentación), `estructura` (una nota de estructura en `detalle`: cómo aplicarla a lo escrito) y `contexto` (proponer el contexto de `capitulo`).
 
 Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 
@@ -41,6 +42,7 @@ Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 | `claude/revisiones/c-0001_v3_AAAA-MM-DD.md` | Informe de revisión básica de una versión |
 | `claude/revisiones/c-0001_v3_AAAA-MM-DD_profunda.md` | Informe de revisión profunda (al cerrar) |
 | `claude/estructura/AAAA-MM-DD_<slug>.md` | Cómo aplicar una nota de estructura a lo escrito |
+| `claude/sugerencias-docs/AAAA-MM-DD_<tarea>.json` | Temas de documentación propuestos para unos capítulos: `{id, fecha, capitulos, sugerencias: [{id, titulo, tipo, porque, pedido}]}` |
 | `claude/documentacion/<slug>.md` | Documentación: `# Título`, líneas `Tipo: hecho real` o `Tipo: invención del universo`, `Fecha: AAAA-MM-DD` y `Pedido: …`, el texto y, si es real, `## Fuentes` |
 
 ### `claude/pasadas/AAAA-MM-DD_HHMM.json`

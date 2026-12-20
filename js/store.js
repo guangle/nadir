@@ -132,33 +132,42 @@ export class Store {
     return Promise.resolve();
   }
 
-  async flush() {
-    if (this.flushing) { this.again = true; return; }
-    if (!this.pending.size) { if (this.status !== Status.AUTH) this.setStatus(Status.OK); return; }
+  // Sube a Drive lo pendiente. Devuelve una promesa que se resuelve cuando todo está subido
+  // (o cuando falla), también si ya había una subida en marcha.
+  flush() {
+    if (this.flushing) { this.again = true; return this.flushPromise; }
+    if (!this.pending.size) { if (this.status !== Status.AUTH) this.setStatus(Status.OK); return Promise.resolve(true); }
     this.flushing = true;
-    this.setStatus(Status.SAVING);
-    try {
-      for (const path of [...this.pending]) {
-        await this.backend.write(path, this.cacheGet(path) ?? '');
-        this.pending.delete(path);
-        this.savePending();
-        // Las instantáneas no se vuelven a leer: no ocupan sitio en el navegador.
-        if (path.startsWith('versiones/') && this.backend.kind !== 'demo') localStorage.removeItem(this.k(CACHE) + path);
+    this.flushPromise = (async () => {
+      this.setStatus(Status.SAVING);
+      let ok = true;
+      try {
+        for (const path of [...this.pending]) {
+          await this.backend.write(path, this.cacheGet(path) ?? '');
+          this.pending.delete(path);
+          this.savePending();
+          // Las instantáneas no se vuelven a leer: no ocupan sitio en el navegador.
+          if (path.startsWith('versiones/') && this.backend.kind !== 'demo') localStorage.removeItem(this.k(CACHE) + path);
+        }
+        this.lastSaved = new Date();
+        this.setStatus(Status.OK);
+      } catch (e) {
+        ok = false;
+        console.error(e);
+        if (e instanceof AuthError) this.setStatus(Status.AUTH);
+        else if (e instanceof NetError) {
+          this.setStatus(Status.OFFLINE);
+          clearTimeout(this.timer);
+          this.timer = setTimeout(() => this.flush(), 15000);
+        } else this.setStatus(Status.ERROR);
+      } finally {
+        this.flushing = false;
       }
-      this.lastSaved = new Date();
-      this.setStatus(Status.OK);
-    } catch (e) {
-      console.error(e);
-      if (e instanceof AuthError) this.setStatus(Status.AUTH);
-      else if (e instanceof NetError) {
-        this.setStatus(Status.OFFLINE);
-        clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.flush(), 15000);
-      } else this.setStatus(Status.ERROR);
-    } finally {
-      this.flushing = false;
-      if (this.again) { this.again = false; this.flush(); }
-    }
+      if (ok && this.again) { this.again = false; return this.flush(); }
+      this.again = false;
+      return ok;
+    })();
+    return this.flushPromise;
   }
 
   // ---------- Índice ----------
@@ -364,6 +373,33 @@ export class Store {
     const estados = (await this.readJSON('claude/docs-estado.json')) || {};
     if (estado === 'pendiente') delete estados[archivo]; else estados[archivo] = estado;
     await this.write('claude/docs-estado.json', JSON.stringify(estados, null, 2), { now: true });
+  }
+
+  // ---------- Sugerencias de documentación ----------
+  async loadDocSuggestions() {
+    const names = (await this.listNames('claude/sugerencias-docs')).filter((n) => n.endsWith('.json')).sort().reverse();
+    const estados = (await this.readJSON('claude/sugerencias-estado.json')) || {};
+    const out = [];
+    for (const n of names) {
+      let f;
+      try { f = JSON.parse(await this.readImmutable(`claude/sugerencias-docs/${n}`)); } catch { continue; }
+      if (!f?.sugerencias) continue;
+      for (const sg of f.sugerencias) {
+        out.push({ ...sg, grupo: f.id || n, fecha: f.fecha, capitulos: f.capitulos || [], estado: estados[f.id || n]?.[sg.id] || 'pendiente' });
+      }
+    }
+    return out;
+  }
+
+  async resolveDocSuggestion(sg, decision) {
+    const estados = (await this.readJSON('claude/sugerencias-estado.json')) || {};
+    estados[sg.grupo] = estados[sg.grupo] || {};
+    estados[sg.grupo][sg.id] = decision;
+    await this.write('claude/sugerencias-estado.json', JSON.stringify(estados, null, 2));
+    if (decision === 'aceptada') {
+      await this.addTask('documentacion', { detalle: sg.pedido || sg.titulo, modo: sg.tipo === 'universo' ? 'universo' : sg.tipo === 'real' ? 'real' : 'auto', origen: sg.grupo });
+    }
+    sg.estado = decision;
   }
 
   // ---------- Búsqueda en la novela ----------
