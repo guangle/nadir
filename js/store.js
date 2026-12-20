@@ -22,6 +22,8 @@ function fileStamp(d = new Date()) {
   return `${stamp(d)}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
+export const PALETTE = ['#2f5d62', '#a5672a', '#7a4e8a', '#4f7a3a', '#a33b30', '#3c5a9a', '#8a7a2a', '#5f6b70'];
+
 export function slugify(s) {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'personaje';
 }
@@ -52,6 +54,8 @@ export function emptyIndex() {
     titulo: 'Nadir',
     siguienteCapitulo: 1,
     siguienteParte: 1,
+    siguienteTrama: 1,
+    siguienteTiempo: 1,
     partes: [],
     capitulos: {},
     tramas: [],
@@ -155,6 +159,11 @@ export class Store {
   async loadIndex() {
     const text = await this.read('indice.json');
     this.index = text ? { ...emptyIndex(), ...JSON.parse(text) } : emptyIndex();
+    for (const c of Object.values(this.index.capitulos)) {
+      if (!Array.isArray(c.tramas)) c.tramas = c.trama ? [c.trama] : [];
+      delete c.trama;
+      if (!c.contexto) c.contexto = {};
+    }
     if (!text) this.saveIndex();
     return this.index;
   }
@@ -191,7 +200,7 @@ export class Store {
     const ix = this.index;
     const id = `c-${pad(ix.siguienteCapitulo++, 4)}`;
     const now = stampTime();
-    ix.capitulos[id] = { titulo, trama: '', tiempo: '', estado: 'borrador', version: 0, creado: now, actualizado: now, palabras: 0 };
+    ix.capitulos[id] = { titulo, tramas: [], tiempo: '', estado: 'borrador', version: 0, creado: now, actualizado: now, palabras: 0, contexto: {} };
     ix.partes.find((p) => p.id === partId).capitulos.push(id);
     this.saveIndex();
     this.write(`capitulos/${id}.md`, this.chapterFile(id, ''));
@@ -226,7 +235,9 @@ export class Store {
 
   chapterFile(id, body) {
     const c = this.index.capitulos[id];
-    return frontMatter({ id, titulo: c.titulo, trama: c.trama, tiempo: c.tiempo, estado: c.estado, version: c.version, actualizado: c.actualizado }, body);
+    const tn = (c.tramas || []).map((t) => this.index.tramas.find((x) => x.id === t)?.nombre || t).join(', ');
+    const ti = this.index.tiempos.find((x) => x.id === c.tiempo)?.nombre || '';
+    return frontMatter({ id, titulo: c.titulo, tramas: tn, tiempo: ti, estado: c.estado, version: c.version, actualizado: c.actualizado }, body);
   }
 
   async loadChapter(id) {
@@ -254,6 +265,76 @@ export class Store {
     await this.addTask('revision-basica', { capitulo: id, version: n, titulo: c.titulo, detalle: '' });
     await this.saveIndex({ now: true });
     return n;
+  }
+
+  // ---------- Tramas y tiempos (nada esculpido en piedra) ----------
+  lanes(kind) { return kind === 'tramas' ? this.index.tramas : this.index.tiempos; }
+
+  addLane(kind, nombre) {
+    const ix = this.index;
+    const arr = this.lanes(kind);
+    const id = kind === 'tramas' ? `tr-${ix.siguienteTrama++}` : `ti-${ix.siguienteTiempo++}`;
+    arr.push({ id, nombre, color: PALETTE[arr.length % PALETTE.length], resumen: '' });
+    this.saveIndex();
+    return id;
+  }
+
+  updateLane(kind, id, patch) {
+    const l = this.lanes(kind).find((x) => x.id === id);
+    if (l) { Object.assign(l, patch); this.saveIndex(); }
+  }
+
+  moveLane(kind, id, delta) {
+    const arr = this.lanes(kind);
+    const i = arr.findIndex((x) => x.id === id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    this.saveIndex();
+  }
+
+  // Fusiona «from» en «into»: los capítulos de una pasan a la otra.
+  mergeLane(kind, from, into) {
+    const ix = this.index;
+    for (const c of Object.values(ix.capitulos)) {
+      if (kind === 'tramas') {
+        c.tramas = [...new Set((c.tramas || []).map((t) => (t === from ? into : t)))];
+      } else if (c.tiempo === from) c.tiempo = into;
+    }
+    const target = this.lanes(kind).find((x) => x.id === into);
+    const src = this.lanes(kind).find((x) => x.id === from);
+    if (target && src?.resumen) target.resumen = [target.resumen, src.resumen].filter(Boolean).join('\n\n');
+    this.removeLane(kind, from);
+  }
+
+  removeLane(kind, id) {
+    const ix = this.index;
+    for (const c of Object.values(ix.capitulos)) {
+      if (kind === 'tramas') c.tramas = (c.tramas || []).filter((t) => t !== id);
+      else if (c.tiempo === id) c.tiempo = '';
+    }
+    if (kind === 'tramas') ix.tramas = ix.tramas.filter((x) => x.id !== id);
+    else ix.tiempos = ix.tiempos.filter((x) => x.id !== id);
+    this.saveIndex();
+  }
+
+  order() { return this.index.partes.flatMap((p) => p.capitulos); }
+
+  // ---------- Notas de estructura ----------
+  async loadStructureNotes() {
+    return stripFrontMatter((await this.read('notas/estructura.md')) || '');
+  }
+
+  async addStructureNote(texto, ask) {
+    const prev = await this.loadStructureNotes();
+    const entry = `## ${stampTime()}\n\n${texto.trim()}\n`;
+    const body = entry + (prev.trim() ? '\n' + prev.trim() + '\n' : '');
+    await this.write('notas/estructura.md', frontMatter({ actualizado: stampTime() }, body), { now: true });
+    if (ask) await this.addTask('estructura', { detalle: texto.trim() });
+  }
+
+  async loadStructureSuggestions() {
+    return (await this.listNames('claude/estructura')).filter((n) => n.endsWith('.md')).sort().reverse();
   }
 
   // ---------- Lecturas auxiliares ----------
@@ -295,7 +376,7 @@ export class Store {
   // Junta todas las pasadas de Claude en un estado único.
   async loadClaude() {
     const names = (await this.listNames('claude/pasadas')).filter((n) => n.endsWith('.json')).sort();
-    const st = { pasadas: [], hechas: new Map(), bandeja: new Map(), personajes: new Map(), ultima: null };
+    const st = { pasadas: [], hechas: new Map(), bandeja: new Map(), personajes: new Map(), contextos: new Map(), ultima: null };
     for (const n of names) {
       let p;
       try { p = JSON.parse(await this.readImmutable(`claude/pasadas/${n}`)); } catch { continue; }
@@ -304,6 +385,7 @@ export class Store {
       for (const t of p.tareas || []) st.hechas.set(t.id, t);
       for (const b of p.bandeja || []) st.bandeja.set(b.archivo, b);
       for (const c of p.personajes || []) st.personajes.set(c.slug, { ...c, fecha: p.fecha });
+      for (const c of p.contextos || []) st.contextos.set(c.capitulo, { ...c, fecha: p.fecha });
       st.ultima = p;
     }
     this.claude = st;

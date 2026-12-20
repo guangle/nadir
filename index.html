@@ -43,6 +43,7 @@
       <nav id="sidebar">
         <div id="nav" class="seg">
           <button data-sec="novela" class="on">Novela</button>
+          <button data-sec="mapa">Mapa</button>
           <button data-sec="personajes">Personajes</button>
           <button data-sec="bandeja">Bandeja <span id="inbox-count"></span></button>
         </div>
@@ -50,6 +51,25 @@
           <div id="tree"></div>
           <button id="btn-add-part" class="ghost">+ Nueva parte</button>
           <p id="total-words" class="small"></p>
+        </div>
+        <div id="side-mapa" hidden>
+          <div class="side-block">
+            <div class="side-label">Agrupar por</div>
+            <div id="map-group" class="seg small-seg">
+              <button data-group="tiempos" class="on">Tiempo</button>
+              <button data-group="tramas">Trama</button>
+            </div>
+          </div>
+          <div class="side-block">
+            <div class="side-label">Tiempos <span class="small">(de antes a después)</span></div>
+            <ul id="list-tiempos" class="plain-list lanes"></ul>
+            <button class="ghost add-lane" data-kind="tiempos">+ Tiempo</button>
+          </div>
+          <div class="side-block">
+            <div class="side-label">Tramas</div>
+            <ul id="list-tramas" class="plain-list lanes"></ul>
+            <button class="ghost add-lane" data-kind="tramas">+ Trama</button>
+          </div>
         </div>
         <div id="side-personajes" hidden>
           <ul id="char-list" class="plain-list"></ul>
@@ -73,6 +93,27 @@
           </div>
           <article id="editor" class="prose" hidden></article>
         </div>
+        <div id="pane-mapa" class="pane wide" hidden>
+          <h1>Mapa de tramas</h1>
+          <p class="small" id="map-hint"></p>
+          <div id="map-wrap"></div>
+          <div id="map-card"></div>
+          <div class="structure">
+            <section>
+              <h3>Notas de estructura</h3>
+              <textarea id="struct-text" lang="es" spellcheck="true" placeholder="Un cambio de estructura que se te ocurra: fusionar dos tramas, mover el final, adelantar una revelación…"></textarea>
+              <div class="row between">
+                <label class="small"><input type="checkbox" id="struct-ask" checked> Pedir a Claude esta noche cómo aplicarlo a lo escrito</label>
+                <button id="struct-save">Guardar nota</button>
+              </div>
+              <div id="struct-notes" class="report"></div>
+            </section>
+            <section>
+              <h3>Sugerencias de Claude</h3>
+              <div id="struct-sugg"></div>
+            </section>
+          </div>
+        </div>
         <div id="pane-personaje" class="pane" hidden>
           <h1 id="char-name"></h1>
           <div class="char-grid">
@@ -95,14 +136,16 @@
         </div>
       </main>
 
-      <aside id="panel" hidden data-tab="notas">
+      <aside id="panel" hidden data-tab="contexto">
         <div class="panel-head">
-          <button class="tab on" data-tab="notas">Notas</button>
+          <button class="tab on" data-tab="contexto">Contexto</button>
+          <button class="tab" data-tab="notas">Notas</button>
           <button class="tab" data-tab="propuestas">Propuestas</button>
           <button class="tab" data-tab="revision">Revisión</button>
           <button class="tab" data-tab="estado">Estado</button>
           <button id="panel-close" class="icon" title="Cerrar">×</button>
         </div>
+        <div id="tab-contexto" class="tab-body" hidden></div>
         <div id="tab-notas">
           <textarea id="ch-notes" lang="es" spellcheck="true"></textarea>
         </div>

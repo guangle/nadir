@@ -1,7 +1,8 @@
 import { CONFIG } from './config.js';
 import { initAuth, signIn, getToken, signOut } from './auth.js';
 import { DriveBackend, DemoBackend, AuthError } from './drive.js';
-import { Store, Status, slugify } from './store.js';
+import { Store, Status, slugify, PALETTE } from './store.js';
+import { renderMap, laneInfo } from './map.js';
 import { ChapterEditor } from './editor.js';
 import { renderMd } from './render.js';
 
@@ -15,7 +16,9 @@ const TIPOS = {
   frase: 'Frase', cajon: 'Cajón de sastre', personaje: 'Personaje', correccion: 'Corrección',
   estructura: 'Estructura', documentacion: 'Documentación', idea: 'Idea',
 };
-const TAREAS = { 'revision-basica': 'Revisión básica', peticion: 'Petición' };
+const TAREAS = { 'revision-basica': 'Revisión básica', peticion: 'Petición', estructura: 'Estructura', contexto: 'Contexto' };
+const CTX_FIELDS = [['ocurre', 'Qué ocurre'], ['desde', 'De dónde vengo'], ['hacia', 'Hacia dónde va'], ['suceder', 'Qué tiene que suceder'], ['personajes', 'En qué punto están los personajes']];
+const ESTADOS = [['borrador', 'Borrador'], ['revision', 'En revisión'], ['cerrado', 'Cerrado']];
 
 let store;
 let editor;
@@ -28,6 +31,10 @@ let dirty = false;
 let saveTimer = null;
 let notesTimer = null;
 let charTimer = null;
+let ctxTimer = null;
+let laneTimer = null;
+let mapGroup = localStorage.getItem('nadir.mapGroup') || 'tiempos';
+let mapCard = null; // {type:'station'|'lane', id}
 
 // ---------- Utilidades ----------
 function toast(msg, ms = 3200) {
@@ -124,6 +131,7 @@ async function refreshClaude() {
   renderTree();
   if (!$('#panel').hidden) renderPanel();
   if (section === 'personajes') renderCharList();
+  if (section === 'mapa') renderMapSection();
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -166,6 +174,8 @@ function setSection(sec) {
   for (const b of $$('#nav button')) b.classList.toggle('on', b.dataset.sec === sec);
   $('#side-novela').hidden = sec !== 'novela';
   $('#side-personajes').hidden = sec !== 'personajes';
+  $('#side-mapa').hidden = sec !== 'mapa';
+  $('#pane-mapa').hidden = sec !== 'mapa';
   $('#side-bandeja').hidden = sec !== 'bandeja';
   $('#pane-novela').hidden = sec !== 'novela';
   $('#pane-personaje').hidden = sec !== 'personajes' || !currentChar;
@@ -176,6 +186,10 @@ function setSection(sec) {
   if (sec === 'novela') {
     if (current) { $('#ch-title').textContent = chTitle(current); updateWords(); if (!isMobile()) document.body.dataset.view = 'reader'; }
     else showEmpty();
+  } else if (sec === 'mapa') {
+    $('#ch-title').textContent = 'Mapa de tramas';
+    renderMapSection();
+    document.body.dataset.view = 'reader';
   } else if (sec === 'personajes') {
     $('#ch-title').textContent = currentChar ? currentChar.nombre : 'Personajes';
     renderCharList();
@@ -209,7 +223,7 @@ function renderTree() {
       const pend = (store.proposals || []).filter((x) => x.capitulo === id).reduce((a, x) => a + x.pendientes, 0);
       list.append(el('li', { class: 'chapter' + (id === current ? ' active' : ''), 'data-id': id },
         el('button', { class: 'ch-open', onclick: () => openChapter(id) },
-          el('span', { class: 'ch-name' }, c.titulo || 'Sin título'),
+          el('span', { class: 'ch-name' }, laneDot(c), c.titulo || 'Sin título'),
           el('span', { class: 'ch-meta' }, metaLine(c) + (pend ? ` · ${pend} propuesta(s)` : '')),
         ),
         el('span', { class: 'row-tools' },
@@ -224,6 +238,11 @@ function renderTree() {
   });
   const total = Object.values(ix.capitulos).reduce((a, c) => a + (c.palabras || 0), 0);
   $('#total-words').textContent = `${total.toLocaleString('es-ES')} palabras en total`;
+}
+
+function laneDot(c) {
+  const t = store.index.tramas.find((x) => x.id === (c.tramas || [])[0]);
+  return t ? el('span', { class: 'dot', style: `background:${t.color}`, title: t.nombre }) : null;
 }
 
 function metaLine(c) {
@@ -411,10 +430,10 @@ $('#panel-close').addEventListener('click', () => { $('#panel').hidden = true; }
 for (const t of $$('#panel .tab')) t.addEventListener('click', () => openPanel(t.dataset.tab));
 
 function renderPanel() {
-  const tab = $('#panel').dataset.tab || 'notas';
+  const tab = $('#panel').dataset.tab || 'contexto';
   for (const t of $$('#panel .tab')) t.classList.toggle('on', t.dataset.tab === tab);
-  for (const name of ['notas', 'propuestas', 'revision', 'estado']) $(`#tab-${name}`).hidden = tab !== name;
-  ({ notas: renderNotes, propuestas: renderProposals, revision: renderReview, estado: renderState })[tab]();
+  for (const name of ['contexto', 'notas', 'propuestas', 'revision', 'estado']) $(`#tab-${name}`).hidden = tab !== name;
+  ({ contexto: renderContext, notas: renderNotes, propuestas: renderProposals, revision: renderReview, estado: renderState })[tab]();
 }
 
 // Notas del capítulo
@@ -555,6 +574,237 @@ async function renderState() {
     if (errs.length) lr.append(el('ul', { class: 'tasks' }, errs.map((t) => el('li', {}, `${t.estado}: ${t.nota || t.id}`))));
   }
 }
+
+
+// ---------- Contexto del capítulo ----------
+function renderContext() {
+  const box = $('#tab-contexto');
+  box.innerHTML = '';
+  if (!current) { box.append(el('p', { class: 'small' }, 'Abre un capítulo para ver su contexto.')); return; }
+  const id = current;
+  const c = store.index.capitulos[id];
+  c.contexto = c.contexto || {};
+  const ix = store.index;
+  const save = () => { clearTimeout(ctxTimer); ctxTimer = setTimeout(() => store.setChapterMeta(id, { contexto: c.contexto }), 1200); };
+
+  // Tramas
+  const chips = el('div', { class: 'chips' });
+  const drawChips = () => {
+    chips.innerHTML = '';
+    if (!ix.tramas.length) { chips.append(el('span', { class: 'small' }, 'Define las tramas en «Mapa».')); return; }
+    for (const t of ix.tramas) {
+      const on = (c.tramas || []).includes(t.id);
+      const main = (c.tramas || [])[0] === t.id;
+      chips.append(el('button', {
+        class: 'chip toggle' + (on ? ' on' : ''), style: on ? `background:${t.color};border-color:${t.color}` : `border-color:${t.color}`,
+        title: on ? (main ? 'Trama principal' : 'Pulsa para quitar') : 'Pulsa para añadir',
+        onclick: () => {
+          const cur = c.tramas || [];
+          c.tramas = cur.includes(t.id) ? cur.filter((x) => x !== t.id) : [...cur, t.id];
+          store.setChapterMeta(id, { tramas: c.tramas });
+          drawChips(); renderTree();
+        },
+      }, (main ? '★ ' : '') + t.nombre));
+    }
+  };
+  drawChips();
+
+  const tiempo = el('select', { onchange: (e) => { store.setChapterMeta(id, { tiempo: e.target.value }); } },
+    el('option', { value: '' }, ix.tiempos.length ? '—' : 'Define los tiempos en «Mapa»'),
+    ix.tiempos.map((t) => el('option', { value: t.id, selected: c.tiempo === t.id }, t.nombre)));
+  const estado = el('select', { onchange: (e) => { store.setChapterMeta(id, { estado: e.target.value }); renderTree(); } },
+    ESTADOS.map(([v, l]) => el('option', { value: v, selected: (c.estado || 'borrador') === v }, l)));
+
+  box.append(
+    el('h3', {}, 'Tramas'), chips,
+    el('p', { class: 'small' }, 'La primera que marques (★) es la principal.'),
+    el('div', { class: 'two' }, el('label', {}, el('h3', {}, 'Tiempo'), tiempo), el('label', {}, el('h3', {}, 'Estado'), estado)),
+  );
+
+  const prop = store.claude?.contextos.get(id);
+  for (const [k, label] of CTX_FIELDS) {
+    const ta = el('textarea', { class: 'ctx', lang: 'es', spellcheck: 'true', rows: 3 });
+    ta.value = c.contexto[k] || '';
+    ta.addEventListener('input', () => { c.contexto[k] = ta.value; save(); });
+    box.append(el('h3', {}, label), ta);
+    if (prop?.[k] && prop[k].trim() !== (c.contexto[k] || '').trim()) {
+      box.append(el('div', { class: 'suggest' },
+        el('span', { class: 'small' }, 'Claude propone: '), prop[k],
+        el('button', { class: 'mini link', onclick: (e) => { ta.value = prop[k]; c.contexto[k] = prop[k]; save(); e.target.closest('.suggest').remove(); } }, 'Usar')));
+    }
+  }
+  box.append(el('div', { class: 'row end' }, el('button', { class: 'small-btn', onclick: async () => {
+    await store.addTask('contexto', { capitulo: id, version: c.version || 0, titulo: c.titulo });
+    toast('Claude propondrá el contexto esta noche. Tú decides qué usar.');
+  } }, 'Pedir a Claude que lo proponga')));
+}
+
+// ---------- Mapa ----------
+for (const b of $$('#map-group button')) {
+  b.addEventListener('click', () => {
+    mapGroup = b.dataset.group;
+    localStorage.setItem('nadir.mapGroup', mapGroup);
+    renderMapSection();
+  });
+}
+
+for (const b of $$('.add-lane')) {
+  b.addEventListener('click', () => {
+    const kind = b.dataset.kind;
+    const n = prompt(kind === 'tramas' ? 'Nombre de la trama' : 'Nombre del tiempo (p. ej. «La universidad», «La cena de Navidad»)');
+    if (n && n.trim()) { const id = store.addLane(kind, n.trim()); mapCard = { type: 'lane', kind, id }; renderMapSection(); }
+  });
+}
+
+function renderLaneList(kind) {
+  const ul = $(`#list-${kind}`);
+  ul.innerHTML = '';
+  const arr = store.lanes(kind);
+  if (!arr.length) ul.append(el('li', { class: 'small pad' }, kind === 'tramas' ? 'Sin tramas todavía.' : 'Sin tiempos todavía.'));
+  arr.forEach((l, i) => {
+    ul.append(el('li', { class: 'lane-row' },
+      el('button', { class: 'swatch', style: `background:${l.color}`, title: 'Cambiar color', onclick: () => {
+        const j = (PALETTE.indexOf(l.color) + 1) % PALETTE.length;
+        store.updateLane(kind, l.id, { color: PALETTE[j] }); renderMapSection();
+      } }),
+      el('button', { class: 'lane-name', onclick: () => { mapCard = { type: 'lane', kind, id: l.id }; renderMapSection(); } }, l.nombre),
+      el('span', { class: 'row-tools' },
+        el('button', { class: 'mini', title: 'Subir', disabled: i === 0, onclick: () => { store.moveLane(kind, l.id, -1); renderMapSection(); } }, '↑'),
+        el('button', { class: 'mini', title: 'Bajar', disabled: i === arr.length - 1, onclick: () => { store.moveLane(kind, l.id, 1); renderMapSection(); } }, '↓'),
+        el('button', { class: 'mini', title: 'Renombrar', onclick: () => {
+          const n = prompt('Nuevo nombre', l.nombre);
+          if (n && n.trim()) { store.updateLane(kind, l.id, { nombre: n.trim() }); renderMapSection(); }
+        } }, '✎'),
+        el('button', { class: 'mini', title: 'Fusionar con otra', disabled: arr.length < 2, onclick: () => mergeLanePrompt(kind, l) }, '⇢'),
+        el('button', { class: 'mini', title: 'Eliminar', onclick: () => {
+          if (confirm(`¿Eliminar «${l.nombre}»? Los capítulos no se borran: solo dejan de estar asignados.`)) {
+            store.removeLane(kind, l.id); if (mapCard?.id === l.id) mapCard = null; renderMapSection(); renderTree();
+          }
+        } }, '×'),
+      ),
+    ));
+  });
+}
+
+function mergeLanePrompt(kind, l) {
+  const others = store.lanes(kind).filter((x) => x.id !== l.id);
+  const n = prompt(`Fusionar «${l.nombre}» dentro de…\n${others.map((x, i) => `${i + 1}. ${x.nombre}`).join('\n')}\n\nEscribe el número.`);
+  const target = others[Number(n) - 1];
+  if (!target) return;
+  if (!confirm(`Los capítulos de «${l.nombre}» pasarán a «${target.nombre}» y «${l.nombre}» desaparecerá. ¿Seguir?`)) return;
+  store.mergeLane(kind, l.id, target.id);
+  mapCard = { type: 'lane', kind, id: target.id };
+  renderMapSection();
+  renderTree();
+}
+
+function renderMapSection() {
+  for (const b of $$('#map-group button')) b.classList.toggle('on', b.dataset.group === mapGroup);
+  renderLaneList('tiempos');
+  renderLaneList('tramas');
+  const other = mapGroup === 'tiempos' ? store.index.tramas : store.index.tiempos;
+  const hint = $('#map-hint');
+  hint.innerHTML = '';
+  hint.append(
+    mapGroup === 'tiempos' ? 'Cada carril es un tiempo; el color de cada capítulo, su trama principal. ' : 'Cada carril es una trama; el color, su tiempo. Los puntos pequeños son tramas secundarias. ',
+    'La línea gris sigue el orden de lectura; un punto blanco, capítulo cerrado. ',
+    ...other.map((t) => el('span', { class: 'legend' }, el('span', { class: 'dot', style: `background:${t.color}` }), t.nombre)),
+  );
+  renderMap($('#map-wrap'), store, {
+    group: mapGroup,
+    current,
+    onStation: (id) => { mapCard = { type: 'station', id }; renderMapCard(); },
+    onLane: (l) => { mapCard = { type: 'lane', kind: mapGroup, id: l.id }; renderMapCard(); },
+  });
+  renderMapCard();
+  renderStructure();
+}
+
+function renderMapCard() {
+  const box = $('#map-card');
+  box.innerHTML = '';
+  if (!mapCard) { box.append(el('p', { class: 'small' }, 'Pulsa un capítulo o un carril para ver el detalle.')); return; }
+  const ix = store.index;
+  if (mapCard.type === 'station') {
+    const id = mapCard.id;
+    const c = ix.capitulos[id];
+    if (!c) { mapCard = null; return renderMapCard(); }
+    const n = store.order().indexOf(id) + 1;
+    const ti = ix.tiempos.find((t) => t.id === c.tiempo);
+    const prop = store.claude?.contextos.get(id);
+    const ctx = c.contexto || {};
+    box.append(el('div', { class: 'card' },
+      el('div', { class: 'card-head' },
+        el('h2', {}, `${n}. ${c.titulo}`),
+        el('span', { class: 'small' }, `${store.partOf(id)?.titulo || ''} · ${metaLine(c)} · ${(ESTADOS.find(([v]) => v === (c.estado || 'borrador')) || [])[1]}`)),
+      el('div', { class: 'chips' },
+        (c.tramas || []).map((t, i) => { const tr = ix.tramas.find((x) => x.id === t); return tr ? el('span', { class: 'chip', style: `background:${tr.color};color:#fff` }, (i === 0 ? '★ ' : '') + tr.nombre) : null; }),
+        ti ? el('span', { class: 'chip', style: `border:1px solid ${ti.color}` }, '⏱ ' + ti.nombre) : el('span', { class: 'chip pend' }, 'Sin tiempo')),
+      CTX_FIELDS.map(([k, label]) => {
+        const v = ctx[k] || '';
+        const pv = !v && prop?.[k] ? prop[k] : '';
+        if (!v && !pv) return null;
+        return el('div', { class: 'ctx-line' }, el('strong', {}, label + ': '), v || el('em', { class: 'small' }, `${pv} (propuesta de Claude)`));
+      }),
+      !Object.values(ctx).some(Boolean) && !prop ? el('p', { class: 'small' }, 'Sin contexto todavía. Rellénalo en la pestaña «Contexto» del capítulo.') : null,
+      el('div', { class: 'row' },
+        el('button', { class: 'primary small-btn', onclick: () => openChapter(id) }, 'Abrir capítulo'),
+        el('button', { class: 'small-btn', onclick: async () => { await openChapter(id); openPanel('contexto'); } }, 'Editar contexto')),
+    ));
+  } else {
+    const kind = mapCard.kind || mapGroup;
+    const l = mapCard.id === '' ? null : store.lanes(kind).find((x) => x.id === mapCard.id);
+    if (mapCard.id !== '' && !l) { mapCard = null; return renderMapCard(); }
+    const order = store.order();
+    const { member } = laneInfo(store, kind);
+    const chs = order.filter((id) => member(id, mapCard.id));
+    const words = chs.reduce((a, id) => a + (ix.capitulos[id].palabras || 0), 0);
+    const last = chs.length ? order.length - 1 - order.indexOf(chs[chs.length - 1]) : null;
+    const ta = l ? el('textarea', { class: 'ctx', lang: 'es', rows: 4, placeholder: kind === 'tramas' ? 'De qué va esta trama, adónde tiene que llegar…' : 'Cuándo es este tiempo, qué lo define…' }) : null;
+    if (ta) {
+      ta.value = l.resumen || '';
+      ta.addEventListener('input', () => { clearTimeout(laneTimer); laneTimer = setTimeout(() => store.updateLane(kind, l.id, { resumen: ta.value }), 1200); });
+    }
+    box.append(el('div', { class: 'card' },
+      el('div', { class: 'card-head' },
+        el('h2', {}, el('span', { class: 'dot big', style: `background:${l ? l.color : '#b9b1a4'}` }), l ? l.nombre : 'Sin asignar'),
+        el('span', { class: 'small' }, `${kind === 'tramas' ? 'Trama' : 'Tiempo'} · ${chs.length} capítulo(s) · ${words.toLocaleString('es-ES')} palabras` +
+          (last === null ? '' : last === 0 ? ' · aparece en el último capítulo' : ` · última aparición hace ${last} capítulo(s)`))),
+      ta ? el('h3', {}, 'Resumen') : null, ta,
+      el('h3', {}, 'Capítulos'),
+      chs.length ? el('ol', { class: 'lane-chs' }, chs.map((id) => el('li', { value: order.indexOf(id) + 1 },
+        el('button', { class: 'mini link', onclick: () => { mapCard = { type: 'station', id }; renderMapCard(); } }, ix.capitulos[id].titulo)))) : el('p', { class: 'small' }, 'Ninguno todavía.'),
+    ));
+  }
+}
+
+// ---------- Notas de estructura ----------
+async function renderStructure() {
+  const notes = await store.loadStructureNotes();
+  $('#struct-notes').innerHTML = notes.trim() ? renderMd(notes) : '<p class="small">Sin notas todavía.</p>';
+  const names = await store.loadStructureSuggestions();
+  const box = $('#struct-sugg');
+  box.innerHTML = '';
+  if (!names.length) { box.append(el('p', { class: 'small' }, 'Cuando guardes una nota pidiendo ayuda, esa noche Claude te dirá a qué capítulos afecta y qué habría que tocar. Sin escribir nada por ti.')); return; }
+  names.forEach((n, i) => {
+    const body = el('div', { class: 'report' });
+    const d = el('details', { open: i === 0 }, el('summary', {}, n.replace(/\.md$/, '').replace(/_/g, ' ')), body);
+    const load = async () => { if (!body.dataset.loaded) { body.innerHTML = renderMd((await store.readImmutable(`claude/estructura/${n}`)) || ''); body.dataset.loaded = '1'; } };
+    d.addEventListener('toggle', () => { if (d.open) load(); });
+    if (i === 0) load();
+    box.append(d);
+  });
+}
+
+$('#struct-save').addEventListener('click', async () => {
+  const t = $('#struct-text').value.trim();
+  if (!t) return;
+  const ask = $('#struct-ask').checked;
+  await store.addStructureNote(t, ask);
+  $('#struct-text').value = '';
+  toast(ask ? 'Nota guardada. Claude propondrá cómo aplicarla esta noche.' : 'Nota guardada.');
+  renderStructure();
+});
 
 // ---------- Personajes ----------
 async function renderCharList() {

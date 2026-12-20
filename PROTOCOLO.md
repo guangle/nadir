@@ -8,12 +8,13 @@ La app y Claude nunca hablan entre sí: se comunican mediante archivos en la car
 
 | Ruta | Contenido |
 | --- | --- |
-| `indice.json` | Partes, orden de capítulos y metadatos de cada capítulo |
+| `indice.json` | Partes, orden de capítulos, tramas, tiempos y metadatos de cada capítulo (`tramas`: ids, la primera es la principal; `tiempo`; `estado`: borrador, revision o cerrado; `contexto`: {ocurre, desde, hacia, suceder, personajes}) |
 | `capitulos/c-0001.md` | Texto del capítulo en Markdown, con cabecera `---` |
 | `versiones/c-0001/v3_AAAA-MM-DD_HHMMSS.md` | Instantáneas al «subir versión» |
 | `notas/bandeja/AAAA-MM-DD_HHMMSS.md` | Notas de «Apuntar». Cabecera: `fecha`, `origen`, `capitulo` (opcional). Cuerpo: la nota; si hay pasaje seleccionado, línea `> Pasaje seleccionado: …` |
 | `notas/capitulos/c-0001.md` | Notas de trabajo del capítulo |
 | `personajes/<slug>.md` | Lo que Juan dice de cada personaje. Cabecera: `nombre` |
+| `notas/estructura.md` | Notas de estructura de Juan, la más reciente arriba |
 | `claude/cola.json` | Tareas pedidas a Claude |
 | `claude/resoluciones.json` | Qué cambios propuestos aceptó o rechazó Juan |
 
@@ -26,7 +27,7 @@ La app y Claude nunca hablan entre sí: se comunican mediante archivos en la car
 ] }
 ```
 
-Tipos: `revision-basica` (al subir versión), `peticion` (texto libre en `detalle`).
+Tipos: `revision-basica` (al subir versión), `peticion` (texto libre en `detalle`), `estructura` (una nota de estructura en `detalle`: cómo aplicarla a lo escrito) y `contexto` (proponer el contexto de `capitulo`).
 
 Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 
@@ -37,6 +38,7 @@ Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 | `claude/pasadas/AAAA-MM-DD_HHMM.json` | Resultado de cada pasada nocturna |
 | `claude/propuestas/<id>.json` | Cambios propuestos a un capítulo |
 | `claude/revisiones/c-0001_v3_AAAA-MM-DD.md` | Informe de revisión de una versión |
+| `claude/estructura/AAAA-MM-DD_<slug>.md` | Cómo aplicar una nota de estructura a lo escrito |
 | `claude/documentacion/<slug>.md` | Documentación generada (fase 3) |
 
 ### `claude/pasadas/AAAA-MM-DD_HHMM.json`
@@ -54,6 +56,9 @@ Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
   "personajes": [
     { "slug": "maria-suarez", "nombre": "María Suárez", "retrato": "Markdown…",
       "avisos": ["Posible incoherencia: …"] }
+  ],
+  "contextos": [
+    { "capitulo": "c-0007", "ocurre": "…", "desde": "…", "hacia": "…", "suceder": "…", "personajes": "…" }
   ]
 }
 ```
@@ -62,6 +67,7 @@ Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 - `tipo` de nota: `frase`, `cajon`, `personaje`, `correccion`, `estructura`, `documentacion`, `idea`.
 - `personajes` incluye solo los retratos que cambian esa noche. El más reciente de cada `slug` es el vigente.
 - `bandeja`: solo notas aún no clasificadas. La clasificación más reciente de cada archivo es la vigente.
+- `contextos`: propuestas de contexto de capítulo. La app las muestra al lado de lo que haya escrito Juan, que decide si las usa.
 
 ### `claude/propuestas/<id>.json`
 
