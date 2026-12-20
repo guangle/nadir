@@ -38,4 +38,4 @@ Nadir · Escritura/
 - **0 · Base** (v0.1): partes y capítulos, editor, autoguardado, versiones, cabecera con estado, notas, móvil con lectura y «Apuntar».
 - **1 · Claude nocturno** (v0.2): cola, clasificación de la bandeja, propuestas de corrección, revisión básica, personajes.
 - **2 · Estructura** (v0.3): mapa de tramas, panel de contexto, notas de estructura.
-- **3 · Documentación**: artículos etiquetados real/inventado, revisión profunda, búsqueda en el cajón de sastre.
+- **3 · Documentación** (v0.4): artículos etiquetados real/inventado, revisión profunda, búsqueda en el cajón de sastre.

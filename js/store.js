@@ -24,6 +24,10 @@ function fileStamp(d = new Date()) {
 
 export const PALETTE = ['#2f5d62', '#a5672a', '#7a4e8a', '#4f7a3a', '#a33b30', '#3c5a9a', '#8a7a2a', '#5f6b70'];
 
+export function norm(s) {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
 export function slugify(s) {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'personaje';
 }
@@ -138,6 +142,8 @@ export class Store {
         await this.backend.write(path, this.cacheGet(path) ?? '');
         this.pending.delete(path);
         this.savePending();
+        // Las instantáneas no se vuelven a leer: no ocupan sitio en el navegador.
+        if (path.startsWith('versiones/') && this.backend.kind !== 'demo') localStorage.removeItem(this.k(CACHE) + path);
       }
       this.lastSaved = new Date();
       this.setStatus(Status.OK);
@@ -255,14 +261,14 @@ export class Store {
   }
 
   // «Subir versión»: instantánea fechada + revisión básica en la cola de Claude.
-  async newVersion(id, body) {
+  async newVersion(id, body, { tarea = 'revision-basica' } = {}) {
     const c = this.index.capitulos[id];
     c.version = (c.version || 0) + 1;
     c.versionFecha = stampTime();
     const n = c.version;
     this.write(`versiones/${id}/v${n}_${fileStamp()}.md`, this.chapterFile(id, body));
     this.write(`capitulos/${id}.md`, this.chapterFile(id, body));
-    await this.addTask('revision-basica', { capitulo: id, version: n, titulo: c.titulo, detalle: '' });
+    await this.addTask(tarea, { capitulo: id, version: n, titulo: c.titulo, detalle: '' });
     await this.saveIndex({ now: true });
     return n;
   }
@@ -335,6 +341,49 @@ export class Store {
 
   async loadStructureSuggestions() {
     return (await this.listNames('claude/estructura')).filter((n) => n.endsWith('.md')).sort().reverse();
+  }
+
+  // ---------- Documentación ----------
+  async listDocs() {
+    const names = (await this.listNames('claude/documentacion')).filter((n) => n.endsWith('.md'));
+    const estados = (await this.readJSON('claude/docs-estado.json')) || {};
+    const out = [];
+    for (const n of names) {
+      const t = (await this.readImmutable(`claude/documentacion/${n}`)) || '';
+      const titulo = (t.match(/^#\s+(.+)$/m) || [])[1] || n.replace(/\.md$/, '');
+      const tipoRaw = ((t.match(/^Tipo:\s*(.+)$/mi) || [])[1] || '').toLowerCase();
+      const tipo = tipoRaw.includes('real') ? 'real' : tipoRaw.includes('inven') || tipoRaw.includes('universo') ? 'universo' : 'otro';
+      const fecha = (t.match(/^Fecha:\s*(.+)$/mi) || [])[1] || '';
+      const cuerpo = t.replace(/^#\s+.+$/m, '').replace(/^(Tipo|Fecha|Pedido):.*$/gmi, '').trim();
+      out.push({ archivo: n, titulo: titulo.trim(), tipo, fecha: fecha.trim(), cuerpo, estado: estados[n] || 'pendiente' });
+    }
+    return out.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || a.titulo.localeCompare(b.titulo, 'es'));
+  }
+
+  async setDocState(archivo, estado) {
+    const estados = (await this.readJSON('claude/docs-estado.json')) || {};
+    if (estado === 'pendiente') delete estados[archivo]; else estados[archivo] = estado;
+    await this.write('claude/docs-estado.json', JSON.stringify(estados, null, 2), { now: true });
+  }
+
+  // ---------- Búsqueda en la novela ----------
+  async searchChapters(q) {
+    const needle = norm(q);
+    const out = [];
+    for (const id of this.order()) {
+      let text;
+      try { text = await this.loadChapter(id); } catch { continue; }
+      const plain = text.replace(/\\\*/g, '\u0000').replace(/\*/g, '').replace(/\u0000/g, '*');
+      const hay = norm(plain);
+      let i = hay.indexOf(needle);
+      const hits = [];
+      while (i !== -1 && hits.length < 5) {
+        hits.push(plain.slice(Math.max(0, i - 60), i + needle.length + 60).replace(/\s+/g, ' '));
+        i = hay.indexOf(needle, i + needle.length);
+      }
+      if (hits.length) out.push({ id, hits });
+    }
+    return out;
   }
 
   // ---------- Lecturas auxiliares ----------

@@ -17,6 +17,7 @@ La app y Claude nunca hablan entre sí: se comunican mediante archivos en la car
 | `notas/estructura.md` | Notas de estructura de Juan, la más reciente arriba |
 | `claude/cola.json` | Tareas pedidas a Claude |
 | `claude/resoluciones.json` | Qué cambios propuestos aceptó o rechazó Juan |
+| `claude/docs-estado.json` | Estado de cada documento: `uso` (es canon / lo uso) o `descartado` |
 
 ### `claude/cola.json`
 
@@ -27,7 +28,7 @@ La app y Claude nunca hablan entre sí: se comunican mediante archivos en la car
 ] }
 ```
 
-Tipos: `revision-basica` (al subir versión), `peticion` (texto libre en `detalle`), `estructura` (una nota de estructura en `detalle`: cómo aplicarla a lo escrito) y `contexto` (proponer el contexto de `capitulo`).
+Tipos: `revision-basica` (al subir versión), `revision-profunda` (al cerrar un capítulo), `peticion` (texto libre en `detalle`), `documentacion` (`detalle` y `modo`: `auto`, `real` o `universo`), `estructura` (una nota de estructura en `detalle`: cómo aplicarla a lo escrito) y `contexto` (proponer el contexto de `capitulo`).
 
 Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 
@@ -37,9 +38,10 @@ Una tarea está pendiente mientras ninguna pasada la marque como `hecha`.
 | --- | --- |
 | `claude/pasadas/AAAA-MM-DD_HHMM.json` | Resultado de cada pasada nocturna |
 | `claude/propuestas/<id>.json` | Cambios propuestos a un capítulo |
-| `claude/revisiones/c-0001_v3_AAAA-MM-DD.md` | Informe de revisión de una versión |
+| `claude/revisiones/c-0001_v3_AAAA-MM-DD.md` | Informe de revisión básica de una versión |
+| `claude/revisiones/c-0001_v3_AAAA-MM-DD_profunda.md` | Informe de revisión profunda (al cerrar) |
 | `claude/estructura/AAAA-MM-DD_<slug>.md` | Cómo aplicar una nota de estructura a lo escrito |
-| `claude/documentacion/<slug>.md` | Documentación generada (fase 3) |
+| `claude/documentacion/<slug>.md` | Documentación: `# Título`, líneas `Tipo: hecho real` o `Tipo: invención del universo`, `Fecha: AAAA-MM-DD` y `Pedido: …`, el texto y, si es real, `## Fuentes` |
 
 ### `claude/pasadas/AAAA-MM-DD_HHMM.json`
 

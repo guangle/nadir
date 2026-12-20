@@ -46,8 +46,11 @@
           <button data-sec="mapa">Mapa</button>
           <button data-sec="personajes">Personajes</button>
           <button data-sec="bandeja">Bandeja <span id="inbox-count"></span></button>
+          <button data-sec="docs">Docs</button>
         </div>
         <div id="side-novela">
+          <input id="novel-search" type="search" placeholder="Buscar en la novela" lang="es">
+          <div id="search-results" hidden></div>
           <div id="tree"></div>
           <button id="btn-add-part" class="ghost">+ Nueva parte</button>
           <p id="total-words" class="small"></p>
@@ -74,6 +77,20 @@
         <div id="side-personajes" hidden>
           <ul id="char-list" class="plain-list"></ul>
           <button id="btn-add-char" class="ghost">+ Personaje</button>
+        </div>
+        <div id="side-docs" hidden>
+          <input id="docs-search" type="search" placeholder="Buscar en la documentación" lang="es">
+          <ul id="docs-filters" class="plain-list"></ul>
+          <div class="side-block ask-doc">
+            <div class="side-label">Pedir documentación</div>
+            <textarea id="doc-ask" lang="es" placeholder="Qué quieres saber o qué hay que inventar (p. ej. «cómo funciona una estación de amarre de cable submarino»)"></textarea>
+            <select id="doc-mode">
+              <option value="auto">Que Claude decida el tipo</option>
+              <option value="real">Hecho real, con fuentes</option>
+              <option value="universo">Invención del universo</option>
+            </select>
+            <button id="doc-ask-btn">Pedir para esta noche</button>
+          </div>
         </div>
         <div id="side-bandeja" hidden>
           <input id="inbox-search" type="search" placeholder="Buscar en las notas" lang="es">
@@ -113,6 +130,11 @@
               <div id="struct-sugg"></div>
             </section>
           </div>
+        </div>
+        <div id="pane-docs" class="pane" hidden>
+          <h1 id="docs-title">Documentación</h1>
+          <p class="small">Cada artículo dice si es un <span class="chip real">hecho real</span> (con fuentes) o una <span class="chip universo">invención del universo</span>. Marca lo que uses para saber qué es canon.</p>
+          <div id="docs-list"></div>
         </div>
         <div id="pane-personaje" class="pane" hidden>
           <h1 id="char-name"></h1>

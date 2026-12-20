@@ -16,7 +16,9 @@ const TIPOS = {
   frase: 'Frase', cajon: 'Cajón de sastre', personaje: 'Personaje', correccion: 'Corrección',
   estructura: 'Estructura', documentacion: 'Documentación', idea: 'Idea',
 };
-const TAREAS = { 'revision-basica': 'Revisión básica', peticion: 'Petición', estructura: 'Estructura', contexto: 'Contexto' };
+const TAREAS = { 'revision-basica': 'Revisión básica', 'revision-profunda': 'Revisión profunda', peticion: 'Petición', estructura: 'Estructura', contexto: 'Contexto', documentacion: 'Documentación' };
+const DOC_TIPOS = { real: 'Hecho real', universo: 'Invención del universo', otro: 'Sin tipo' };
+const DOC_ESTADOS = { pendiente: 'Por leer', uso: 'Lo uso', descartado: 'Descartado' };
 const CTX_FIELDS = [['ocurre', 'Qué ocurre'], ['desde', 'De dónde vengo'], ['hacia', 'Hacia dónde va'], ['suceder', 'Qué tiene que suceder'], ['personajes', 'En qué punto están los personajes']];
 const ESTADOS = [['borrador', 'Borrador'], ['revision', 'En revisión'], ['cerrado', 'Cerrado']];
 
@@ -35,6 +37,9 @@ let ctxTimer = null;
 let laneTimer = null;
 let mapGroup = localStorage.getItem('nadir.mapGroup') || 'tiempos';
 let mapCard = null; // {type:'station'|'lane', id}
+let docsFilter = 'todo';
+let docsCache = null;
+let openDoc = null;
 
 // ---------- Utilidades ----------
 function toast(msg, ms = 3200) {
@@ -175,6 +180,8 @@ function setSection(sec) {
   $('#side-novela').hidden = sec !== 'novela';
   $('#side-personajes').hidden = sec !== 'personajes';
   $('#side-mapa').hidden = sec !== 'mapa';
+  $('#side-docs').hidden = sec !== 'docs';
+  $('#pane-docs').hidden = sec !== 'docs';
   $('#pane-mapa').hidden = sec !== 'mapa';
   $('#side-bandeja').hidden = sec !== 'bandeja';
   $('#pane-novela').hidden = sec !== 'novela';
@@ -186,6 +193,11 @@ function setSection(sec) {
   if (sec === 'novela') {
     if (current) { $('#ch-title').textContent = chTitle(current); updateWords(); if (!isMobile()) document.body.dataset.view = 'reader'; }
     else showEmpty();
+  } else if (sec === 'docs') {
+    $('#ch-title').textContent = 'Documentación';
+    docsCache = null;
+    renderDocs();
+    if (!isMobile()) document.body.dataset.view = 'reader';
   } else if (sec === 'mapa') {
     $('#ch-title').textContent = 'Mapa de tramas';
     renderMapSection();
@@ -612,7 +624,18 @@ function renderContext() {
   const tiempo = el('select', { onchange: (e) => { store.setChapterMeta(id, { tiempo: e.target.value }); } },
     el('option', { value: '' }, ix.tiempos.length ? '—' : 'Define los tiempos en «Mapa»'),
     ix.tiempos.map((t) => el('option', { value: t.id, selected: c.tiempo === t.id }, t.nombre)));
-  const estado = el('select', { onchange: (e) => { store.setChapterMeta(id, { estado: e.target.value }); renderTree(); } },
+  const estado = el('select', { onchange: async (e) => {
+    const v = e.target.value;
+    if (v === 'cerrado' && c.estado !== 'cerrado') {
+      if (!confirm('Cerrar el capítulo guarda una versión y pide a Claude la revisión profunda de estilo para esta noche. ¿Seguir?')) { e.target.value = c.estado || 'borrador'; return; }
+      if (id === current) saveNow();
+      const body = id === current ? editor.markdown() : await store.loadChapter(id);
+      store.setChapterMeta(id, { estado: v });
+      const n = await store.newVersion(id, body, { tarea: 'revision-profunda' });
+      toast(`Capítulo cerrado (versión ${n}). Revisión profunda en cola para esta noche.`);
+    } else store.setChapterMeta(id, { estado: v });
+    renderTree();
+  } },
     ESTADOS.map(([v, l]) => el('option', { value: v, selected: (c.estado || 'borrador') === v }, l)));
 
   box.append(
@@ -805,6 +828,99 @@ $('#struct-save').addEventListener('click', async () => {
   toast(ask ? 'Nota guardada. Claude propondrá cómo aplicarla esta noche.' : 'Nota guardada.');
   renderStructure();
 });
+
+
+// ---------- Documentación ----------
+const DOC_FILTROS = [['todo', 'Todo'], ['real', 'Hechos reales'], ['universo', 'Invención del universo'], ['uso', 'Lo uso'], ['pendiente', 'Por leer'], ['descartado', 'Descartados']];
+
+async function renderDocs() {
+  const list = $('#docs-list');
+  if (!docsCache) { list.innerHTML = '<p class="small">Cargando…</p>'; docsCache = await store.listDocs(); }
+  const docs = docsCache;
+  const count = (k) => docs.filter((d) => matchDoc(d, k)).length;
+  const ul = $('#docs-filters');
+  ul.innerHTML = '';
+  for (const [k, label] of DOC_FILTROS) {
+    ul.append(el('li', {}, el('button', { class: 'list-btn' + (docsFilter === k ? ' active' : ''), onclick: () => { docsFilter = k; openDoc = null; document.body.dataset.view = 'reader'; renderDocs(); } },
+      el('span', {}, label), el('span', { class: 'small' }, String(count(k))))));
+  }
+  const q = $('#docs-search').value.trim().toLowerCase();
+  const shown = docs.filter((d) => matchDoc(d, docsFilter) && (!q || (d.titulo + ' ' + d.cuerpo).toLowerCase().includes(q)));
+  $('#docs-title').textContent = `${DOC_FILTROS.find(([k]) => k === docsFilter)[1]} (${shown.length})`;
+  list.innerHTML = '';
+  if (!shown.length) {
+    list.append(el('p', { class: 'small' }, docs.length ? 'Nada por aquí.' : 'Aún no hay documentación. Pídela a la izquierda y llegará tras la pasada de la noche.'));
+    return;
+  }
+  for (const d of shown) {
+    const isOpen = openDoc === d.archivo;
+    const preview = d.cuerpo.split(/^##\s*Fuentes/mi)[0].replace(/^#+.*$/gm, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    list.append(el('article', { class: 'doc-card' + (isOpen ? ' open' : '') + (d.estado === 'descartado' ? ' discarded' : '') },
+      el('div', { class: 'chips' },
+        el('span', { class: `chip ${d.tipo}` }, DOC_TIPOS[d.tipo]),
+        d.estado !== 'pendiente' ? el('span', { class: `chip st-${d.estado}` }, DOC_ESTADOS[d.estado]) : null,
+        d.fecha ? el('span', { class: 'small' }, d.fecha) : null),
+      el('h2', { class: 'doc-title', onclick: () => { openDoc = isOpen ? null : d.archivo; renderDocs(); } }, d.titulo),
+      isOpen ? el('div', { class: 'report', html: renderMd(d.cuerpo) }) : el('p', { class: 'doc-preview', onclick: () => { openDoc = d.archivo; renderDocs(); } }, preview + (d.cuerpo.length > 220 ? '…' : '')),
+      isOpen ? el('div', { class: 'row' },
+        ['uso', 'pendiente', 'descartado'].map((st) => el('button', {
+          class: 'small-btn' + (d.estado === st ? ' primary' : ''),
+          onclick: async () => { await store.setDocState(d.archivo, st); d.estado = st; renderDocs(); },
+        }, DOC_ESTADOS[st]))) : null,
+    ));
+  }
+}
+
+function matchDoc(d, k) {
+  if (k === 'todo') return d.estado !== 'descartado';
+  if (k === 'real' || k === 'universo') return d.tipo === k && d.estado !== 'descartado';
+  return d.estado === k;
+}
+
+$('#docs-search').addEventListener('input', () => { if (section === 'docs') renderDocs(); });
+$('#doc-ask-btn').addEventListener('click', async () => {
+  const t = $('#doc-ask').value.trim();
+  if (!t) return;
+  await store.addTask('documentacion', { detalle: t, modo: $('#doc-mode').value });
+  $('#doc-ask').value = '';
+  toast('Pedido. Llegará tras la pasada de esta noche.');
+});
+
+// ---------- Búsqueda en la novela ----------
+let searchSeq = 0;
+$('#novel-search').addEventListener('input', () => {
+  clearTimeout(searchSeq);
+  searchSeq = setTimeout(runNovelSearch, 350);
+});
+
+async function runNovelSearch() {
+  const q = $('#novel-search').value.trim();
+  const box = $('#search-results');
+  if (q.length < 3) { box.hidden = true; $('#tree').hidden = false; return; }
+  saveNow();
+  box.hidden = false;
+  $('#tree').hidden = true;
+  box.innerHTML = '<p class="small pad">Buscando…</p>';
+  const res = await store.searchChapters(q);
+  if ($('#novel-search').value.trim() !== q) return;
+  box.innerHTML = '';
+  const total = res.reduce((a, r) => a + r.hits.length, 0);
+  box.append(el('p', { class: 'small pad' }, total ? `${total} resultado(s) en ${res.length} capítulo(s)` : 'Sin resultados.'));
+  const order = store.order();
+  for (const r of res) {
+    box.append(el('div', { class: 'hit' },
+      el('button', { class: 'mini link hit-title', onclick: () => openChapter(r.id) }, `${order.indexOf(r.id) + 1}. ${chTitle(r.id)}`),
+      r.hits.map((h) => el('p', { class: 'hit-snip', onclick: () => openChapter(r.id), html: highlight(h, q) }))));
+  }
+}
+
+function highlight(text, q) {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const n = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const i = n(text).indexOf(n(q));
+  if (i < 0) return '…' + esc(text) + '…';
+  return '…' + esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length)) + '…';
+}
 
 // ---------- Personajes ----------
 async function renderCharList() {
